@@ -1,6 +1,6 @@
 services:
   crawlee-server:
-    image: ghcr.io/j-zulick/crawlee-server:2.2.0   # pin an exact release tag
+    image: ghcr.io/j-zulick/crawlee-server:2.2.1   # pin an exact release tag
     restart: unless-stopped
     ports:
       - "127.0.0.1:8794:8794"

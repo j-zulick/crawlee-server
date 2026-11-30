@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # One public scraper-test page, one temporary container and one disposable capture volume.
 set -euo pipefail
-image=ghcr.io/j-zulick/crawlee-server:2.2.0
-version=2.2.0
+image=ghcr.io/j-zulick/crawlee-server:2.2.1
+version=2.2.1
 fixture=https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html
 scratch=$(mktemp -d)
 cid='' volume=''
