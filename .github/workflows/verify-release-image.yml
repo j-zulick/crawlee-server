@@ -17,10 +17,8 @@ jobs:
       - run: docker compose -f deploy/komodo/compose.browser.yaml config --quiet
       - run: bash deploy/komodo/verify-image.sh
 
-  # The -browser image exists from 2.3.0. Manual runs only until the release pins move to 2.3.0; then this job joins
-  # the pull request check as well (drop the `if`).
+  # The -browser image (2.3.1+): Chromium sized as in compose.browser.yaml, one page rendered as a mobile device.
   browser-capture:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

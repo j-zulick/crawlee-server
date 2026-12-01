@@ -1,7 +1,7 @@
 # Example deployment. Create the token first:  umask 077; openssl rand -hex 32 > crawl.token
 services:
   crawlee-server:
-    image: ghcr.io/j-zulick/crawlee-server:${CRAWLEE_SERVER_VERSION:-2.2.1}
+    image: ghcr.io/j-zulick/crawlee-server:${CRAWLEE_SERVER_VERSION:-2.3.1}
     container_name: crawlee-server
     restart: unless-stopped
     ports:
@@ -42,7 +42,7 @@ services:
   # Chromium needs more room than the light image: 2 GB memory, 1 GB shared memory, an init process to reap its children.
   crawlee-server-browser:
     profiles: ["browser"]
-    image: ghcr.io/j-zulick/crawlee-server:${CRAWLEE_SERVER_VERSION:-2.3.0}-browser
+    image: ghcr.io/j-zulick/crawlee-server:${CRAWLEE_SERVER_VERSION:-2.3.1}-browser
     container_name: crawlee-server-browser
     restart: unless-stopped
     init: true

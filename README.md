@@ -25,7 +25,7 @@ the page was fetched. One container, one token, safe against requests to private
 ```bash
 docker run -d --name crawlee-server -p 127.0.0.1:8794:8794 \
   -e CRAWL_TOKEN="$(openssl rand -hex 32 | tee crawl.token)" \
-  ghcr.io/j-zulick/crawlee-server:2.2.1
+  ghcr.io/j-zulick/crawlee-server:2.3.1
 
 curl -s localhost:8794/v1/crawl -H "Authorization: Bearer $(cat crawl.token)" -H 'Content-Type: application/json' -d '{
   "start_urls": ["https://books.toscrape.com/catalogue/category/books/poetry_23/index.html"],
@@ -48,7 +48,7 @@ Browser mode with device views (2.3.0) needs the `-browser` image, which adds Ch
 [docs/BROWSER.md](docs/BROWSER.md)):
 
 ```bash
-docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.3.0-browser
+docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.3.1-browser
 # then, for example:
 #   { "start_urls": ["https://example.com/listings"], "mode": "page", "render": "browser", "device": "mobile" }
 ```
@@ -162,8 +162,8 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 ## Integrations
 
 - **HTTP:** anything that can POST JSON.
-- **Evidence Search** (a self-hosted research engine, not yet public): its gateway exposes this service to AI clients
-  as the MCP tools `crawl_site` and `crawl_inventory`.
+- **[SerpVet](https://github.com/j-zulick/serpvet)** (a self-hosted search and research engine): its gateway exposes
+  this service to AI clients as the MCP tools `crawl_site` and `crawl_inventory`.
 
 ## Develop
 

@@ -5,8 +5,9 @@ crawlee-server runs on any Docker host. These steps use [Komodo](https://komo.do
 
 ## Release → deploy
 
-1. Tag a release (`git tag v2.2.1 && git push origin v2.2.1`, or a GitHub release). The `release` workflow publishes
-   `ghcr.io/j-zulick/crawlee-server:2.2.1` for amd64 and arm64, and from 2.3.0 also `:<version>-browser` (with Chromium).
+1. Tag a release (`git tag v2.3.1 && git push origin v2.3.1`, or a GitHub release). The `release` workflow publishes
+   `ghcr.io/j-zulick/crawlee-server:2.3.1` and `:2.3.1-browser` (with Chromium) for amd64 and arm64. Use 2.3.1 or later
+   for browser mode: the 2.3.0 browser image refuses every page (see CHANGELOG).
 2. On the server, create the secrets once (never printed). The container runs as uid 1000:
    ```bash
    ssh <user>@<host>
@@ -18,7 +19,7 @@ crawlee-server runs on any Docker host. These steps use [Komodo](https://komo.do
 3. Komodo → Stacks → New stack `crawlee-server` → compose from [`compose.yaml`](compose.yaml), image
    `ghcr.io/j-zulick/crawlee-server:<version>`, secrets mounted read-only, and `FIRECRAWL_URL` set if you use
    Firecrawl → **Deploy**. Without Komodo: `docker compose up -d` in the stack folder.
-4. Check: `curl -s http://127.0.0.1:8794/healthz` → `{"ok":true,"version":"2.2.1",…}`
+4. Check: `curl -s http://127.0.0.1:8794/healthz` → `{"ok":true,"version":"2.3.1",…}`
    (`"firecrawl":true` when Firecrawl is configured).
 
 ## Deploying with Komodo

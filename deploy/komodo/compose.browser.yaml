@@ -1,10 +1,10 @@
-# Browser variant of the Komodo stack (crawlee-server 2.3.0+): the -browser image with Chromium, for render=browser and
+# Browser variant of the Komodo stack (crawlee-server 2.3.1+): the -browser image with Chromium, for render=browser and
 # device views (desktop, mobile, tablet). It serves every request the light image does, so it replaces compose.yaml in
 # the same stack; use it only where a caller needs browser mode, and keep compose.yaml otherwise.
 # Sized for Chromium: 2 GB memory, 1 GB shared memory (/dev/shm) and an init process. Check the host has ~2 GB free first.
 services:
   crawlee-server:
-    image: ghcr.io/j-zulick/crawlee-server:2.3.0-browser   # pin an exact release tag, with the -browser suffix
+    image: ghcr.io/j-zulick/crawlee-server:2.3.1-browser   # pin an exact release tag, with the -browser suffix
     restart: unless-stopped
     init: true
     ports:
