@@ -22,7 +22,7 @@ npm run check                             # syntax check of src/*.mjs, then the 
 | `crawl-response.test.mjs` | Response shape against `crawl-response.schema.json` |
 | `capture.test.mjs` | Page captures: byte-identical body and SHA-256, redirects, size caps, unwritable directory, atomic writes (SIGKILL mid-write), TTL sweep |
 | `captures.security.test.mjs` | Tamper (edited, truncated, deleted, swapped bodies; edited metadata), cross-client ownership, 401s, path traversal, no page content in logs or `/healthz` |
-| `browser.test.mjs` | Browser mode: settings, validation, device descriptors, address-guard decisions (always run); device views, JavaScript-only listings, private redirect/subresource/WebSocket blocking and browser captures (need Chromium, skipped without it) |
+| `browser.test.mjs` | Browser mode: settings, validation, device descriptors, address-guard decisions, the guard proxy (private hosts, ports, rebinding DNS, a real 403) (always run); device views, JavaScript-only listings, private redirect/subresource/WebSocket blocking and browser captures (need Chromium, skipped without it) |
 | `fixture-site.mjs` | Helper, not a test: the local site the crawls run against |
 
 ## Browser tests

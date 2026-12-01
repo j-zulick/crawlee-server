@@ -12,12 +12,13 @@ file and never returned.
 
 ## Browser mode (2.3.0)
 
-In `render=browser` the page decides what Chromium fetches, so every request goes through the address guard before it
-leaves (`page.route()`). Redirect hops, which `route()` does not see, and the IP address actually connected to (which
-can differ from the checked DNS answer) are verified after the load; any non-public hop refuses the page and nothing
-from it is returned or stored. WebSockets are closed, service workers blocked and WebRTC limited to proxied UDP.
-Known limit: a redirect hop to a private address is detected after the browser followed it, not prevented; an egress
-firewall on the host stops the hop itself. Chromium runs without its own sandbox (Playwright's default in containers),
+In `render=browser` the page decides what Chromium fetches. Since 2.3.1 all of Chromium's connections, loopback
+included, go through a guard proxy in the server process, which checks each host and port before connecting and
+resolves DNS itself, so redirect hops, WebSocket tunnels and rebinding DNS answers cannot reach a private address. Every
+request is also checked by `page.route()`, and every requested URL again after the load; any non-public hop refuses the
+page and nothing from it is returned or stored. WebSockets are closed, service workers blocked and WebRTC limited to
+proxied UDP. With `CRAWL_PROXY_URL` set, the upstream proxy resolves names after the guard's check; an egress firewall
+on the host remains the outer layer. Chromium runs without its own sandbox (Playwright's default in containers),
 as the unprivileged `node` user with no capabilities and a read-only root. Details: [docs/BROWSER.md](docs/BROWSER.md).
 
 ## Threat model: page captures (2.2.0)
