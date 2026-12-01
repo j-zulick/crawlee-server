@@ -1,4 +1,4 @@
-# Browser mode and device views (2.3.0)
+# Browser mode and device views (2.3.0; use 2.3.1 or later)
 
 `render: "browser"` fetches every page of a crawl with Chromium, through Crawlee's `PlaywrightCrawler`, emulating one
 device. Use it when you need the page as a specific kind of visitor sees it: a phone layout, a tablet layout, or the

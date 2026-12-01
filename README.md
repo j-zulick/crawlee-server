@@ -25,7 +25,7 @@ the page was fetched. One container, one token, safe against requests to private
 ```bash
 docker run -d --name crawlee-server -p 127.0.0.1:8794:8794 \
   -e CRAWL_TOKEN="$(openssl rand -hex 32 | tee crawl.token)" \
-  ghcr.io/j-zulick/crawlee-server:2.2.1
+  ghcr.io/j-zulick/crawlee-server:2.3.1
 
 curl -s localhost:8794/v1/crawl -H "Authorization: Bearer $(cat crawl.token)" -H 'Content-Type: application/json' -d '{
   "start_urls": ["https://books.toscrape.com/catalogue/category/books/poetry_23/index.html"],
@@ -48,7 +48,7 @@ Browser mode with device views (2.3.0) needs the `-browser` image, which adds Ch
 [docs/BROWSER.md](docs/BROWSER.md)):
 
 ```bash
-docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.3.0-browser
+docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.3.1-browser
 # then, for example:
 #   { "start_urls": ["https://example.com/listings"], "mode": "page", "render": "browser", "device": "mobile" }
 ```
@@ -129,7 +129,7 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 | Vehicle listings: JSON-LD → microdata → selectors, per-field `extractor`, VIN check digit | **Demonstrated:** offline fixture site, ≥ 98% field accuracy asserted |
 | Firecrawl rendering (`render=auto/always`), blocked-page recovery, `mode=map`, render budget | **Demonstrated** against a fake Firecrawl API in `test/firecrawl.test.mjs` |
 | SSRF guard: private, loopback, link-local, metadata and CGNAT addresses refused, including after redirects and for Firecrawl's final URL | **Demonstrated** |
-| Browser mode (`render=browser`) with `desktop` / `mobile` / `tablet` device views, address guard on every request the browser makes, rendered-DOM captures | **Demonstrated:** `test/browser.test.mjs` against Chromium (CI `browser` job, and the browser image build) |
+| Browser mode (`render=browser`) with `desktop` / `mobile` / `tablet` device views, connect-time address guard on everything the browser loads, rendered-DOM captures | **Demonstrated** from 2.3.1 (the 2.3.0 browser image refuses every page; use 2.3.1+): `test/browser.test.mjs` against Chromium in CI and the browser image build, and the [published-image check](.github/workflows/verify-release-image.yml) rendering a public page as `mobile` |
 | Firecrawl against a live self-hosted instance | **Locally verified:** see [CHANGELOG](CHANGELOG.md) |
 | Durable jobs that survive restarts | **Proposed** (v2.4.0) |
 | Hash-checked page captures (`capture: true`): raw body, SHA-256, fetch time | **Demonstrated:** tests in `test/capture.test.mjs` and a [published-image check](https://github.com/j-zulick/crawlee-server/actions/runs/45897364296) that read back a captured fixture page from a writable volume with a read-only root |
@@ -162,8 +162,8 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 ## Integrations
 
 - **HTTP:** anything that can POST JSON.
-- **Evidence Search** (a self-hosted research engine, not yet public): its gateway exposes this service to AI clients
-  as the MCP tools `crawl_site` and `crawl_inventory`.
+- **[SerpVet](https://github.com/j-zulick/serpvet)** (a self-hosted search and research engine): its gateway exposes
+  this service to AI clients as the MCP tools `crawl_site` and `crawl_inventory`.
 
 ## Develop
 

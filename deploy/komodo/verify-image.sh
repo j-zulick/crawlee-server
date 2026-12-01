@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
 # One public scraper-test page, one temporary container and one disposable capture volume.
-# VARIANT=browser checks the -browser image instead (2.3.0+): Chromium sized as in compose.browser.yaml, the page
+# VARIANT=browser checks the -browser image instead (2.3.1+): Chromium sized as in compose.browser.yaml, the page
 # rendered as a mobile device, and the capture's metadata naming the device and fetch method.
 set -euo pipefail
-version=2.2.1
-browser_version=2.3.0
+version=2.3.1
 variant=${VARIANT:-light}
 case "$variant" in
   light) image=ghcr.io/j-zulick/crawlee-server:$version ;;
-  browser) version=$browser_version; image=ghcr.io/j-zulick/crawlee-server:$version-browser ;;
+  browser) image=ghcr.io/j-zulick/crawlee-server:$version-browser ;;
   *) echo "VARIANT must be light or browser" >&2; exit 2 ;;
 esac
 fixture=https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html
@@ -36,12 +35,12 @@ if [[ "$variant" == browser ]]; then
   jq -e '.browser.devices == ["desktop","mobile","tablet"]' "$scratch/health" >/dev/null
   request=$(jq -nc --arg url "$fixture" '{start_urls:[$url],mode:"page",render:"browser",device:"mobile",max_pages:1,capture:true}')
 else
-  jq -e '.browser == false' "$scratch/health" >/dev/null || jq -e 'has("browser") | not' "$scratch/health" >/dev/null
+  jq -e '.browser == false' "$scratch/health" >/dev/null
   request=$(jq -nc --arg url "$fixture" '{start_urls:[$url],mode:"page",render:"never",max_pages:1,capture:true}')
 fi
 curl -fsS --max-time 100 -H "Authorization: Bearer $CRAWL_TOKEN" -H 'Content-Type: application/json' \
   --data "$request" "$endpoint/v1/crawl" > "$scratch/crawl"
-jq '{status, failures: (.failures | length), capture, titles: [.records[].title]}' "$scratch/crawl"
+jq '{status, failures, refused, capture, browser, titles: [.records[].title]}' "$scratch/crawl"
 jq -e '.capture.stored == 1 and (.records | length) == 1 and .records[0].title == "A Light in the Attic"' "$scratch/crawl" >/dev/null
 if [[ "$variant" == browser ]]; then
   jq -e '.records[0].fetched_via == "browser" and .records[0].device == "mobile" and .browser.pages_rendered == 1' "$scratch/crawl" >/dev/null

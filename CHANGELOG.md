@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Docs and Komodo examples pinned to 2.3.1 (2.3.1-browser for browser mode); the browser image check (`browser-capture`)
+  runs on pull requests too and prints `refused` and the `browser` block.
+- README: the integration is SerpVet (public, linked), not "Evidence Search, not yet public".
+
 ## 2.3.1 — Dec 2026
 
 ### Fixed
