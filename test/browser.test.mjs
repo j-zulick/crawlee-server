@@ -11,7 +11,8 @@ import { chromium, devices } from 'playwright';
 import { startFixture } from './fixture-site.mjs';
 import { runCrawl, crawlPolicy, validateRequest, BadRequest } from '../src/crawl.mjs';
 import { createServer } from '../src/server.mjs';
-import { browserPolicy, deviceOptions, DEVICES, DEVICE_NAMES, PageGuard, CHROMIUM_ARGS } from '../src/browser.mjs';
+import { browserPolicy, deviceOptions, DEVICES, DEVICE_NAMES, PageGuard, CHROMIUM_ARGS, loadBrowserKit, DIRECT_CONNECTION } from '../src/browser.mjs';
+import { Configuration } from '@crawlee/core';
 
 // A browser is present when one actually launches (Playwright's Chromium or headless shell, or CRAWL_BROWSER_EXECUTABLE).
 // CRAWL_BROWSER_REQUIRED=1 (the browser image build) turns a missing browser into a failure instead of a skip.
@@ -107,6 +108,29 @@ test('browser: API answers 400 when browser mode is off and /healthz lists the d
   assert.equal((await (await fetch(off + '/healthz')).json()).browser, false);
   const on = await start({ CRAWL_BROWSER: 'true' });
   assert.deepEqual((await (await fetch(on + '/healthz')).json()).browser, { devices: ['desktop', 'mobile', 'tablet'] });
+});
+
+test('browser: Chromium bypasses Crawlee\'s local proxy unless CRAWL_PROXY_URL is set', async () => {
+  const pol = browserPolicy({ CRAWL_BROWSER: 'true' });
+  const direct = await loadBrowserKit(pol, 'mobile');
+  assert.deepEqual(direct.crawlerOptions.launchContext.launchOptions.proxy, { ...DIRECT_CONNECTION });
+  const proxied = await loadBrowserKit(pol, 'mobile', { proxied: true });
+  assert.equal(proxied.crawlerOptions.launchContext.launchOptions.proxy, undefined);
+});
+
+// Regression (2.3.0): every other browser test exempts its 127.0.0.1 fixture from the peer check, which hid that Crawlee
+// launched Chromium through a local proxy, so serverAddr() was always 127.0.0.1 and every real page was refused.
+test('browser crawl: Chromium connects to the site itself, so the peer check sees the real server', { skip }, async t => {
+  const f = await fixture(t);
+  const kit = await loadBrowserKit(browserPolicy(env()), 'mobile');
+  const peers = [];
+  const crawler = new kit.PlaywrightCrawler({
+    ...kit.crawlerOptions, maxRequestsPerCrawl: 1, maxRequestRetries: 0,
+    async requestHandler({ response }) { peers.push(await response.serverAddr()); },
+  }, new Configuration({ persistStorage: false, purgeOnStart: true }));
+  await crawler.run([f.base + '/js/device']);
+  assert.equal(peers.length, 1, 'page loaded');
+  assert.equal(peers[0]?.port, Number(new URL(f.base).port), 'connected to the fixture, not to a proxy: ' + JSON.stringify(peers[0]));
 });
 
 test('browser crawl: each device gets its own screen size, touch setting and user agent', { skip }, async t => {

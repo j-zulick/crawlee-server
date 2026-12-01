@@ -110,8 +110,16 @@ export class PageGuard {
   }
 }
 
+// Crawlee's Playwright plugin always launches Chromium with its own local proxy (127.0.0.1, from proxy-chain) so that
+// per-context proxies can work. Through that proxy every response's serverAddr() is 127.0.0.1, and the peer check in
+// PageGuard.verify() refuses every real page as non_public_peer. Bypassing the proxy for all hosts makes Chromium
+// connect to the site itself, so serverAddr() is the address it really reached. With CRAWL_PROXY_URL set, Crawlee
+// routes through the operator's proxy instead and this is left alone.
+export const DIRECT_CONNECTION = Object.freeze({ bypass: '*' });
+
 // Loads Playwright lazily and returns what a browser crawl needs. Throws 'browser_unavailable' if it cannot load.
-export async function loadBrowserKit(policy, device) {
+// proxied: true when CRAWL_PROXY_URL is set (Crawlee then connects through that proxy).
+export async function loadBrowserKit(policy, device, { proxied = false } = {}) {
   let crawlee, playwright;
   try { [crawlee, playwright] = await Promise.all([import('@crawlee/playwright'), import('playwright')]); } catch { throw Error('browser_unavailable'); }
   const context = { ...deviceOptions(device, playwright.devices), serviceWorkers: 'block', acceptDownloads: false, javaScriptEnabled: true };
@@ -122,7 +130,7 @@ export async function loadBrowserKit(policy, device) {
       launchContext: {
         launcher: playwright.chromium,
         useIncognitoPages: true,           // one fresh context per page, created with the device options below
-        launchOptions: { headless: true, args: [...CHROMIUM_ARGS], ...(policy.executablePath ? { executablePath: policy.executablePath } : {}) },
+        launchOptions: { headless: true, args: [...CHROMIUM_ARGS], ...(proxied ? {} : { proxy: { ...DIRECT_CONNECTION } }), ...(policy.executablePath ? { executablePath: policy.executablePath } : {}) },
       },
       browserPoolOptions: {
         useFingerprints: false,            // the device descriptor decides the user agent and screen, nothing random

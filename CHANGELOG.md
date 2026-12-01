@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+- Browser mode refused every real page with `non_public_peer` (2.3.0). Crawlee's Playwright plugin always launches
+  Chromium through its own local proxy (127.0.0.1), so the address Chromium reported for each response was that proxy,
+  and the peer check refused it. Chromium now bypasses that proxy and connects to the site itself, so the peer check
+  sees the address really reached. With `CRAWL_PROXY_URL` set, traffic still goes through the operator's proxy.
+  The browser tests had exempted their 127.0.0.1 fixture from the peer check, which hid this; a new test checks that
+  Chromium connects to the fixture's own port. The light image is unaffected.
+
 ## 2.3.0 — Nov 2026
 
 ### Added

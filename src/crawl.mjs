@@ -189,7 +189,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const bStats = { rendered: 0, blocked_requests: 0, blocked_websockets: 0, refused_pages: 0 };
   let userAgent = null;
   const browserCrawler = async () => {
-    const kit = await loadBrowserKit(policy.browser, req.device);
+    const kit = await loadBrowserKit(policy.browser, req.device, { proxied: Boolean(policy.proxyUrl) });
     userAgent = kit.userAgent;
     const guards = new WeakMap();
     return new kit.PlaywrightCrawler({
