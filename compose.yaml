@@ -37,5 +37,40 @@ services:
       driver: json-file
       options: { max-size: "20m", max-file: "3" }
 
+  # Browser image (render=browser with desktop/mobile/tablet views). Start it with `docker compose --profile browser up -d`.
+  # It answers every request the light image does, plus render=browser, so it can replace it; here it listens on 8795.
+  # Chromium needs more room than the light image: 2 GB memory, 1 GB shared memory, an init process to reap its children.
+  crawlee-server-browser:
+    profiles: ["browser"]
+    image: ghcr.io/j-zulick/crawlee-server:${CRAWLEE_SERVER_VERSION:-2.3.0}-browser
+    container_name: crawlee-server-browser
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:8795:8794"
+    environment:
+      CRAWL_TOKEN_FILE: /run/secrets/crawl.token
+      CRAWL_MAX_PAGES: "300"
+      CRAWL_MAX_CONCURRENCY: "5"
+      CRAWL_MAX_SECONDS: "150"
+      CRAWL_BROWSER_MAX_CONCURRENCY: "2"
+      CRAWL_CAPTURE_DIR: /var/lib/crawlee-captures
+      CRAWL_CAPTURE_DEFAULT: "false"
+    volumes:
+      - ./crawl.token:/run/secrets/crawl.token:ro
+      - crawlee-captures-browser:/var/lib/crawlee-captures
+    read_only: true
+    tmpfs: ["/tmp:size=512m"]
+    shm_size: 1g
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options: { max-size: "20m", max-file: "3" }
+
 volumes:
   crawlee-captures:
+  crawlee-captures-browser:

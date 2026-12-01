@@ -1,0 +1,179 @@
+// Browser mode (render=browser, 2.3.0). Unit tests always run; the crawl tests need Chromium and are skipped without it
+// (the light image has none). Set CRAWL_BROWSER_EXECUTABLE to use an installed Chrome, or run `npx playwright install chromium`.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { chromium, devices } from 'playwright';
+import { startFixture } from './fixture-site.mjs';
+import { runCrawl, crawlPolicy, validateRequest, BadRequest } from '../src/crawl.mjs';
+import { createServer } from '../src/server.mjs';
+import { browserPolicy, deviceOptions, DEVICES, DEVICE_NAMES, PageGuard, CHROMIUM_ARGS } from '../src/browser.mjs';
+
+// A browser is present when one actually launches (Playwright's Chromium or headless shell, or CRAWL_BROWSER_EXECUTABLE).
+// CRAWL_BROWSER_REQUIRED=1 (the browser image build) turns a missing browser into a failure instead of a skip.
+const exe = process.env.CRAWL_BROWSER_EXECUTABLE;
+if (exe && !existsSync(exe)) throw Error('CRAWL_BROWSER_EXECUTABLE does not exist: ' + exe);
+const haveBrowser = await chromium.launch({ headless: true, ...(exe ? { executablePath: exe } : {}) }).then(b => b.close().then(() => true), () => false);
+if (!haveBrowser && process.env.CRAWL_BROWSER_REQUIRED === '1') throw Error('CRAWL_BROWSER_REQUIRED=1 but Chromium did not launch');
+const skip = haveBrowser ? false : 'no Chromium (set CRAWL_BROWSER_EXECUTABLE or run `npx playwright install --only-shell chromium`)';
+const env = extra => ({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', CRAWL_MAX_SECONDS: '90', CRAWL_BROWSER: 'true', CRAWL_BROWSER_SETTLE_MS: '500', ...(process.env.CRAWL_BROWSER_EXECUTABLE ? { CRAWL_BROWSER_EXECUTABLE: process.env.CRAWL_BROWSER_EXECUTABLE } : {}), ...extra });
+const fixture = async t => { const f = await startFixture({ duplicate: false }); t.after(() => f.server.close()); return f; };
+const BadReq = msg => e => e instanceof BadRequest && e.message === msg;
+
+test('browser: off unless CRAWL_BROWSER=true; settings are bounded', () => {
+  assert.equal(browserPolicy({}), null);
+  assert.equal(browserPolicy({ CRAWL_BROWSER: '1' }), null);
+  const p = browserPolicy({ CRAWL_BROWSER: 'true', CRAWL_BROWSER_MAX_CONCURRENCY: '99', CRAWL_BROWSER_TIMEOUT_SECS: '2', CRAWL_BROWSER_SETTLE_MS: 'x' });
+  assert.deepEqual({ ...p }, { executablePath: null, maxConcurrency: 2, navigationTimeoutSecs: 30, settleMs: 3000 });
+  assert.equal(browserPolicy({ CRAWL_BROWSER: 'true', CRAWL_BROWSER_EXECUTABLE: ' /usr/bin/chrome ' }).executablePath, '/usr/bin/chrome');
+});
+
+test('browser: request validation for render=browser and device', () => {
+  const off = crawlPolicy({});
+  const on = crawlPolicy({ CRAWL_BROWSER: 'true' });
+  assert.throws(() => validateRequest({ url: 'http://a.test/', render: 'browser' }, off), BadReq('browser_not_configured'));
+  assert.throws(() => validateRequest({ url: 'http://a.test/', device: 'mobile' }, on), BadReq('device_requires_render_browser'));
+  assert.throws(() => validateRequest({ url: 'http://a.test/', render: 'browser', device: 'watch' }, on), BadReq('device_must_be_desktop_mobile_or_tablet'));
+  assert.throws(() => validateRequest({ url: 'http://a.test/', render: 'browserish' }, on), BadReq('render_must_be_auto_never_always_or_browser'));
+  const r = validateRequest({ url: 'http://a.test/', render: 'browser' }, on);
+  assert.equal(r.render, 'browser'); assert.equal(r.device, 'desktop');   // stays 'browser' without Firecrawl
+  assert.equal(validateRequest({ url: 'http://a.test/', render: 'browser', device: 'tablet' }, on).device, 'tablet');
+  assert.equal(validateRequest({ url: 'http://a.test/' }, on).device, null);
+});
+
+test('browser: device views take screen size, user agent and touch from Playwright descriptors', () => {
+  assert.deepEqual(DEVICE_NAMES, ['desktop', 'mobile', 'tablet']);
+  for (const name of Object.values(DEVICES)) assert.ok(devices[name], 'descriptor exists: ' + name);
+  const d = deviceOptions('desktop', devices), m = deviceOptions('mobile', devices), t = deviceOptions('tablet', devices);
+  assert.equal(d.isMobile, false); assert.equal(d.hasTouch, false); assert.ok(d.viewport.width >= 1024);
+  assert.equal(m.isMobile, true); assert.equal(m.hasTouch, true); assert.ok(m.viewport.width < 600); assert.match(m.userAgent, /Mobile/);
+  assert.equal(t.hasTouch, true); assert.ok(t.viewport.width >= 600 && t.viewport.width < 1024); assert.doesNotMatch(t.userAgent, /Mobile/);
+  for (const o of [d, m, t]) assert.match(o.userAgent, /Chrome\//);
+  assert.throws(() => deviceOptions('watch', devices), /unknown_device/);
+  assert.ok(CHROMIUM_ARGS.some(a => a.includes('webrtc-ip-handling-policy=disable_non_proxied_udp')));
+});
+
+// Fakes shaped like Playwright's Request / Response / Route, for the guard's decision logic.
+const fakeReq = (url, from = null) => ({ url: () => url, redirectedFrom: () => from });
+const fakeRes = (url, ip, req = fakeReq(url)) => ({ url: () => url, request: () => req, serverAddr: async () => (ip ? { ipAddress: ip, port: 443 } : null) });
+const publicDns = async () => [{ address: '93.184.216.34' }];
+
+test('browser guard: routes refuse private targets before they leave and count them', async () => {
+  const g = new PageGuard({ allowPrivateHosts: new Set() }, { resolver: publicDns });
+  const calls = [];
+  const route = url => { const req = fakeReq(url); return { request: () => req, continue: async () => calls.push(['continue', url]), abort: async why => calls.push(['abort', url, why]) }; };
+  await g.route(route('https://shop.test/a'));
+  await g.route(route('http://169.254.169.254/latest/meta-data'));
+  await g.route(route('http://localhost/admin'));
+  await g.route(route('https://shop.test:8443/x'));
+  assert.deepEqual(calls.map(c => c[0]), ['continue', 'abort', 'abort', 'abort']);
+  assert.equal(calls[1][2], 'blockedbyclient');
+  assert.deepEqual(g.blocked.map(b => b.reason), ['private_address', 'private_host', 'port_not_allowed']);
+  assert.equal(await g.reasonFor('data:text/html,hi'), null);
+});
+
+test('browser guard: an unrouted redirect hop or a private peer address refuses the page', async () => {
+  const policy = { allowPrivateHosts: new Set() };
+  // Redirect hop (route() never sees it): public start -> 10.0.0.8 -> public final.
+  const hop = new PageGuard(policy, { resolver: publicDns });
+  const first = fakeReq('https://shop.test/start'); const mid = fakeReq('http://10.0.0.8/internal', first); const last = fakeReq('https://shop.test/end', mid);
+  hop.seen.push(first, mid, last);
+  assert.deepEqual(await hop.verify({ url: () => 'https://shop.test/end' }, fakeRes('https://shop.test/end', '93.184.216.34', last)), { ok: false, url: 'http://10.0.0.8/internal', reason: 'non_public_hop' });
+  // DNS rebinding: the name checked public, but the browser connected to a private address.
+  const peer = new PageGuard(policy, { resolver: publicDns });
+  peer.seen.push(fakeReq('https://shop.test/'));
+  peer.responses.push(fakeRes('https://shop.test/', '93.184.216.34'), fakeRes('https://shop.test/app.js', '10.1.2.3'));
+  assert.deepEqual(await peer.verify({ url: () => 'https://shop.test/' }, null), { ok: false, url: 'https://shop.test/app.js', reason: 'non_public_peer' });
+  // A request the guard aborted is not a hop (nothing was fetched); cached responses without a peer are fine.
+  const ok = new PageGuard(policy, { resolver: publicDns });
+  const aborted = fakeReq('http://127.0.0.1/pixel'); ok.seen.push(fakeReq('https://shop.test/'), aborted); ok.aborted.add(aborted);
+  ok.responses.push(fakeRes('https://shop.test/', null), { url: () => 'https://shop.test/c.css', serverAddr: async () => { throw Error('gone'); } });
+  assert.deepEqual(await ok.verify({ url: () => 'https://shop.test/' }, null), { ok: true });
+  // Allow-listed hosts (test fixtures) skip the peer check.
+  const fx = new PageGuard({ allowPrivateHosts: new Set(['127.0.0.1']) });
+  fx.seen.push(fakeReq('http://127.0.0.1:9/x')); fx.responses.push(fakeRes('http://127.0.0.1:9/x', '127.0.0.1'));
+  assert.deepEqual(await fx.verify({ url: () => 'http://127.0.0.1:9/x' }, null), { ok: true });
+});
+
+test('browser: API answers 400 when browser mode is off and /healthz lists the devices when on', async t => {
+  const start = async e => { const s = createServer({ env: { CRAWL_TOKEN: 'x'.repeat(32), ...e } }); await new Promise(r => s.listen(0, '127.0.0.1', r)); t.after(() => s.close()); return 'http://127.0.0.1:' + s.address().port; };
+  const off = await start({});
+  const r = await fetch(off + '/v1/crawl', { method: 'POST', headers: { authorization: 'Bearer ' + 'x'.repeat(32), 'content-type': 'application/json' }, body: JSON.stringify({ url: 'https://example.com/', render: 'browser' }) });
+  assert.equal(r.status, 400); assert.deepEqual(await r.json(), { error: 'browser_not_configured' });
+  assert.equal((await (await fetch(off + '/healthz')).json()).browser, false);
+  const on = await start({ CRAWL_BROWSER: 'true' });
+  assert.deepEqual((await (await fetch(on + '/healthz')).json()).browser, { devices: ['desktop', 'mobile', 'tablet'] });
+});
+
+test('browser crawl: each device gets its own screen size, touch setting and user agent', { skip }, async t => {
+  const f = await fixture(t);
+  const sel = { width: '.width', touch: '.touch', mobile: '.mobile', layout: '.layout' };
+  const got = {};
+  for (const device of DEVICE_NAMES) {
+    const out = await runCrawl({ start_urls: [f.base + '/js/device'], mode: 'page', render: 'browser', device, selectors: sel }, crawlPolicy(env()));
+    assert.equal(out.status, 'ok', JSON.stringify(out.failures));
+    const rec = out.records[0];
+    assert.equal(rec.fetched_via, 'browser'); assert.equal(rec.device, device);
+    assert.equal(out.browser.device, device); assert.equal(out.browser.pages_rendered, 1);
+    assert.equal(out.browser.user_agent, devices[DEVICES[device]].userAgent);
+    assert.equal(out.firecrawl.render, 'browser');
+    got[device] = Object.fromEntries(Object.keys(sel).map(k => [k, rec.fields?.[k]?.value ?? rec.fields?.[k] ?? rec[k]]));
+  }
+  t.diagnostic(JSON.stringify(got));
+  const val = (d, k) => String(typeof got[d][k] === 'object' ? JSON.stringify(got[d][k]) : got[d][k]);
+  assert.equal(val('desktop', 'width'), String(devices[DEVICES.desktop].viewport.width)); assert.equal(val('mobile', 'width'), String(devices[DEVICES.mobile].viewport.width));
+  assert.match(val('desktop', 'layout'), /desktop/); assert.match(val('desktop', 'touch'), /false/);
+  assert.match(val('mobile', 'layout'), /phone/); assert.match(val('mobile', 'touch'), /true/); assert.match(val('mobile', 'mobile'), /true/);
+  assert.match(val('tablet', 'layout'), /tablet/); assert.match(val('tablet', 'touch'), /true/); assert.match(val('tablet', 'mobile'), /false/);
+});
+
+test('browser crawl: JavaScript-only listings are rendered, followed and extracted without Firecrawl', { skip }, async t => {
+  const f = await fixture(t);
+  const out = await runCrawl({ start_urls: [f.base + '/js/list'], mode: 'crawl', profile: 'vehicle', render: 'browser', device: 'mobile', include_patterns: [f.base + '/js/item/*'], max_pages: 6, max_depth: 1 }, crawlPolicy(env()));
+  assert.equal(out.stats.records, 3, JSON.stringify({ stats: out.stats, failures: out.failures, refused: out.refused }));
+  for (const rec of out.records) {
+    const truth = f.inv.find(v => rec.listing_url.endsWith('/js/item/' + v.id));
+    assert.equal(rec.make, truth.make); assert.equal(rec.model, truth.model);
+    assert.equal(rec.fetched_via, 'browser'); assert.equal(rec.device, 'mobile');
+  }
+  assert.equal(out.firecrawl.pages_rendered, 0);
+});
+
+test('browser crawl: a redirect to a private host refuses the page; private subresources and sockets are blocked', { skip }, async t => {
+  const f = await fixture(t);
+  const redir = await runCrawl({ start_urls: [f.base + '/js/redirect-private'], mode: 'page', render: 'browser' }, crawlPolicy(env()));
+  assert.equal(redir.records.length, 0);
+  assert.deepEqual(redir.refused, [{ url: f.base + '/js/redirect-private', reason: 'non_public_hop' }]);
+  assert.equal(redir.browser.pages_refused, 1); assert.equal(redir.status, 'failed');
+
+  const img = await runCrawl({ start_urls: [f.base + '/js/img-private'], mode: 'page', render: 'browser' }, crawlPolicy(env()));
+  assert.equal(img.records.length, 1, JSON.stringify(img));
+  assert.ok(img.browser.blocked_requests >= 1, 'private image blocked');
+  assert.equal(img.browser.pages_refused, 0);
+
+  const ws = await runCrawl({ start_urls: [f.base + '/js/ws'], mode: 'page', render: 'browser' }, crawlPolicy(env()));
+  assert.equal(ws.records.length, 1);
+  assert.equal(ws.browser.blocked_websockets, 1);
+
+  const json = await runCrawl({ start_urls: [f.base + '/js/json'], mode: 'page', render: 'browser' }, crawlPolicy(env()));
+  assert.deepEqual(json.failures, [{ url: f.base + '/js/json', error: 'non_html' }]);
+});
+
+test('browser crawl: capture stores the rendered HTML with SHA-256, device, user agent and fetch method', { skip }, async t => {
+  const f = await fixture(t);
+  const dir = await mkdtemp(join(tmpdir(), 'browser-capture-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const out = await runCrawl({ start_urls: [f.base + '/js/item/2'], mode: 'page', profile: 'vehicle', render: 'browser', device: 'tablet', capture: true }, crawlPolicy(env({ CRAWL_CAPTURE_DIR: dir })), { clientId: 'tok_test' });
+  assert.equal(out.status, 'ok', JSON.stringify(out));
+  const rec = out.records[0];
+  const body = await readFile(join(dir, rec.capture_id + '.body'));
+  assert.equal(rec.sha256, createHash('sha256').update(body).digest('hex'));
+  assert.match(body.toString('utf8'), /itemprop="vehicleIdentificationNumber"/, 'stored body is the rendered DOM, not the script shell');
+  const meta = JSON.parse(await readFile(join(dir, rec.capture_id + '.json'), 'utf8'));
+  assert.equal(meta.fetch_method, 'browser'); assert.equal(meta.rendered, true); assert.equal(meta.recovered, false);
+  assert.equal(meta.device, 'tablet'); assert.equal(meta.user_agent, devices[DEVICES.tablet].userAgent);
+  assert.equal(meta.content_type, 'text/html; charset=utf-8'); assert.equal(meta.url, f.base + '/js/item/2');
+});

@@ -64,6 +64,24 @@ export function startFixture({ n = 12, perPage = 5, duplicate = true, delayMs = 
     const go = u.pathname.match(/^\/go\/(\d+)$/);
     if (go) { res.writeHead(302, { location: `/inventory/${go[1]}` }); return res.end(); }
     if (u.pathname === '/raw') { res.writeHead(200, { 'content-type': 'text/html' }); return res.end(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('<html><head><title>Raw</title></head><body><p>caf'), Buffer.from([0xff, 0xe9]), Buffer.from('</p></body></html>\r\n')])); }
+    // Browser-mode pages (render=browser): content built by JavaScript, device probes, and hops the address guard must stop.
+    // `localhost:<port>` is not in the test allow-list (only 127.0.0.1 is), so the guard treats it as a private host.
+    const port = server.address().port;
+    if (u.pathname === '/js/device') return html(200, `<!doctype html><html><head><title>Device probe</title><meta name="viewport" content="width=device-width, initial-scale=1"></head><body><div id="out"></div><script>
+document.getElementById('out').innerHTML = '<span class="width">' + innerWidth + '</span><span class="touch">' + (navigator.maxTouchPoints > 0) + '</span><span class="mobile">' + /Mobile/.test(navigator.userAgent) + '</span><span class="layout">' + (innerWidth < 600 ? 'phone' : innerWidth < 1000 ? 'tablet' : 'desktop') + '</span>';
+</script></body></html>`);
+    const js = u.pathname.match(/^\/js\/item\/(\d+)$/);
+    if (js) { const v = inv[+js[1] - 1]; if (!v) return html(404, 'not found'); return html(200, `<!doctype html><html><head><title>Loading…</title></head><body><div id="root"></div><script>
+document.title = ${JSON.stringify(`${v.year} ${v.make} ${v.model} | Ridgeline Motors`)};
+document.getElementById('root').innerHTML = ${JSON.stringify(page({ ...v, style: 'microdata' }).replace(/^[\s\S]*<body>|<\/body>[\s\S]*$/g, ''))};
+</script></body></html>`); }
+    if (u.pathname === '/js/list') return html(200, `<!doctype html><html><head><title>JS inventory</title></head><body><ul id="l"></ul><script>
+document.getElementById('l').innerHTML = ${JSON.stringify(inv.slice(0, 3).map(v => `<li><a href="/js/item/${v.id}">${v.make}</a></li>`).join(''))};
+</script></body></html>`);
+    if (u.pathname === '/js/redirect-private') { res.writeHead(302, { location: `http://localhost:${port}/inventory/1` }); return res.end(); }
+    if (u.pathname === '/js/img-private') return html(200, `<!doctype html><html><head><title>Private image</title></head><body><h1>Kept page</h1><img src="http://localhost:${port}/img/1.jpg"><img src="/img/2.jpg"></body></html>`);
+    if (u.pathname === '/js/ws') return html(200, `<!doctype html><html><head><title>Socket</title></head><body><h1>Socket page</h1><script>try { new WebSocket('ws://127.0.0.1:${port}/socket'); } catch {}</script></body></html>`);
+    if (u.pathname === '/js/json') return html(200, '{"not":"html"}', 'application/json');
     if (u.pathname === '/big') return html(200, `<html><head><title>Big</title></head><body><p>${'x'.repeat(50_000)}</p></body></html>`);
     const m = u.pathname.match(/^\/inventory\/(\d+)$/);
     if (m) { const v = inv[+m[1] - 1]; return v ? html(200, page(v)) : html(404, 'not found'); }
