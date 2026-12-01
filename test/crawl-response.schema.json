@@ -58,12 +58,13 @@
     },
     "browser": {
       "type": "object",
-      "required": ["device", "user_agent", "pages_rendered", "blocked_requests", "blocked_websockets", "pages_refused"],
+      "required": ["device", "user_agent", "pages_rendered", "blocked_requests", "blocked_connections", "blocked_websockets", "pages_refused"],
       "properties": {
         "device": { "enum": ["desktop", "mobile", "tablet"] },
         "user_agent": { "type": ["string", "null"] },
         "pages_rendered": { "type": "integer", "minimum": 0 },
         "blocked_requests": { "type": "integer", "minimum": 0 },
+        "blocked_connections": { "type": "integer", "minimum": 0 },
         "blocked_websockets": { "type": "integer", "minimum": 0 },
         "pages_refused": { "type": "integer", "minimum": 0 }
       }

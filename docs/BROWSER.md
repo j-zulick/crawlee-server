@@ -43,7 +43,7 @@ Records fetched this way have `fetched_via: "browser"` and `device`. The respons
 
 ```json
 "browser": { "device": "mobile", "user_agent": "Mozilla/5.0 (Linux; Android 14; Pixel 7) …", "pages_rendered": 1,
-             "blocked_requests": 0, "blocked_websockets": 0, "pages_refused": 0 }
+             "blocked_requests": 0, "blocked_connections": 0, "blocked_websockets": 0, "pages_refused": 0 }
 ```
 
 With `capture: true`, the stored body is the rendered DOM (`page.content()`, UTF-8) that extraction used, and the
@@ -56,24 +56,30 @@ Errors: 400 `browser_not_configured` (light image), 400 `device_requires_render_
 ## Address guard
 
 The same rule as every other fetch path (no private, loopback, link-local, metadata or CGNAT address), applied to
-everything the browser loads, not only the start page. It follows the model of SerpVet's Camoufox reader:
+everything the browser loads, not only the start page:
 
-1. **Before each request.** Every request the page makes (document, scripts, images, XHR, fetch, frames) passes
+1. **At connect time (2.3.1).** Chromium is launched with a guard proxy running inside the server process, and with
+   Chromium's built-in loopback bypass removed, so every connection it opens goes through the proxy: page requests,
+   HTTPS and WebSocket tunnels, and redirect hops. The proxy checks each host and port with the same rules as
+   `checkUrl()` before connecting, resolves DNS itself and connects only to the vetted address, so a DNS answer that
+   changes between check and connection (rebinding) cannot reach a private address. A refused connection is never
+   opened; `browser.blocked_connections` counts them, and a page whose load needed one is listed in `refused` as
+   `non_public_hop`.
+2. **Before each request.** Every request the page makes (document, scripts, images, XHR, fetch, frames) also passes
    through `page.route()` and `checkUrl()`. A refused request is aborted before it leaves; the page is kept because
    nothing was fetched, and `browser.blocked_requests` counts it.
-2. **After the load.** Playwright's `route()` does not see redirect hops, and DNS can change between the check and the
-   connection. So every URL the browser requested, including each redirect hop, is checked again, and so is the IP
-   address the browser actually connected to for every response (`response.serverAddr()`). Any non-public hop the
-   first step did not stop refuses the whole page: no record, no capture, no content. It is listed in `refused` as
-   `non_public_hop` or `non_public_peer`, and `browser.pages_refused` counts it.
-3. **Side channels.** WebSockets are closed (`blocked_websockets`), service workers are blocked so `route()` sees every
+3. **After the load.** Every URL the browser requested, including each redirect hop, is checked again (the model of
+   SerpVet's Camoufox reader). Any non-public hop refuses the whole page: no record, no capture, no content.
+4. **Side channels.** WebSockets are closed (`blocked_websockets`), service workers are blocked so `route()` sees every
    request, WebRTC is limited to proxied UDP, and DNS prefetch and background networking are off.
 
-The final URL must also stay on the start URLs' hostnames, as in other modes. The container's egress firewall remains
-the layer that stops a hop itself; this layer guarantees nothing private is returned.
+The final URL must also stay on the start URLs' hostnames, as in other modes. The peer address Chromium reports
+(`response.serverAddr()`) is not used: it is always the local proxy. With `CRAWL_PROXY_URL`, the guard proxy checks the
+host and then chains to that proxy, which resolves the name itself.
 
-Tested in `test/browser.test.mjs`: a redirect to a private host refuses the page, a private image is blocked while the
-page is kept, a WebSocket is closed, and the guard's decisions on redirect chains and private peer addresses.
+Tested in `test/browser.test.mjs`: a redirect to a private host is refused by the guard proxy before it connects, a
+private image is blocked while the page is kept, a WebSocket is closed, the guard proxy refuses private hosts, ports and
+rebinding DNS answers, and a page whose responses all report the local proxy as their peer still passes.
 
 ## Running it
 

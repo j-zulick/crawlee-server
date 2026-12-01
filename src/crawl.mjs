@@ -6,7 +6,7 @@ import { load } from 'cheerio';
 import { extractVehicle, extractGeneric, looksLikeListing } from './extract.mjs';
 import { capturePolicy, storeFor, CapturingCheerioCrawler } from './capture.mjs';
 import { Firecrawl, firecrawlPolicy, looksClientRendered } from './firecrawl.mjs';
-import { browserPolicy, loadBrowserKit, PageGuard, DEVICE_NAMES } from './browser.mjs';
+import { browserPolicy, loadBrowserKit, PageGuard, GuardProxy, DEVICE_NAMES } from './browser.mjs';
 
 log.setLevel(process.env.CRAWL_LOG_LEVEL === 'debug' ? LogLevel.DEBUG : LogLevel.WARNING);
 
@@ -187,9 +187,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
 
   // render=browser: the same queue, limits, robots.txt and extraction, fetched by Chromium as the chosen device.
   const bStats = { rendered: 0, blocked_requests: 0, blocked_websockets: 0, refused_pages: 0 };
-  let userAgent = null;
+  let userAgent = null; let guardProxy = null;
   const browserCrawler = async () => {
-    const kit = await loadBrowserKit(policy.browser, req.device);
+    guardProxy = new GuardProxy(policy);
+    const kit = await loadBrowserKit(policy.browser, req.device, await guardProxy.start());
     userAgent = kit.userAgent;
     const guards = new WeakMap();
     return new kit.PlaywrightCrawler({
@@ -200,10 +201,11 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       maxRequestRetries: 1,
       requestHandlerTimeoutSecs: policy.browser.navigationTimeoutSecs + 30,
       respectRobotsTxtFile: policy.respectRobots,
-      ...(policy.proxyUrl ? { proxyConfiguration: new ProxyConfiguration({ proxyUrls: [policy.proxyUrl] }) } : {}),
+      // No proxyConfiguration here: Crawlee would replace the guard proxy. CRAWL_PROXY_URL is chained behind it instead.
       onSkippedRequest: ({ url, reason }) => { if (['filters', 'depth', 'limit', 'enqueueLimit'].includes(reason)) { skippedCounts[reason] = (skippedCounts[reason] || 0) + 1; return; } refused.push({ url, reason: 'skipped_' + reason }); },
       preNavigationHooks: [async ({ request, page }, gotoOptions) => {
         await checkUrl(request.url, policy);
+        request.userData.guardFrom = Date.now();
         const guard = new PageGuard(policy); guards.set(page, guard); await guard.attach(page);
         gotoOptions.waitUntil = 'load';
       }],
@@ -233,8 +235,13 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         await emit($, finalUrl, 'browser', source);
       },
       async failedRequestHandler({ request, error }) {
-        const reason = error instanceof UrlRefused ? error.reason : String(error?.message || error).split('\n')[0].slice(0, 160);
-        failures.push({ url: request.url, error: reason });
+        if (error instanceof UrlRefused) { failures.push({ url: request.url, error: error.reason }); return; }
+        // The guard proxy refused a connection while this page loaded (a redirect to a private address, for example).
+        const since = request.userData.guardFrom ?? 0;
+        if (guardProxy?.blocked.some(b => b.at >= since) && /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY|ERR_EMPTY_RESPONSE|ERR_INVALID_RESPONSE|ERR_HTTP_RESPONSE_CODE_FAILURE|403/.test(String(error?.message))) {
+          bStats.refused_pages++; refused.push({ url: request.url, reason: 'non_public_hop' }); return;
+        }
+        failures.push({ url: request.url, error: String(error?.message || error).split('\n')[0].slice(0, 160) });
       },
     }, config);
   };
@@ -313,7 +320,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   if (store && req.render !== 'browser') crawler.captureLimit = policy.capture.maxBytes;
 
   const timer = setTimeout(() => { stoppedReason = 'time_budget'; crawler.stop('time budget reached'); }, policy.maxSeconds * 1000);
-  try { await crawler.run(); } finally { clearTimeout(timer); await queue.drop().catch(() => {}); }
+  try { await crawler.run(); } finally { clearTimeout(timer); await queue.drop().catch(() => {}); if (guardProxy) { bStats.blocked_connections = guardProxy.blocked.length; await guardProxy.close(); } }
   if (!stoppedReason && pages >= req.max_pages) stoppedReason = 'max_pages';
 
   const capNote = [];
@@ -326,7 +333,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     crawl_id: id, profile: req.profile, mode: req.mode,
     firecrawl: { enabled: fc.enabled, render: req.render, pages_rendered: fcStats.rendered, http_failures_recovered: fcStats.fallback_after_http_failure, map_urls_found: fcStats.map_urls, render_budget_skips: fcStats.budget_skips, failures: fcStats.failures.slice(0, 20) },
     stats: { pages_fetched: pages, skipped: refused.length, links_not_followed: skippedCounts, records: records.length, duplicates, failures: failures.length, records_missing_required: missing, seconds: Math.round((Date.now() - started) / 100) / 10, stopped: stoppedReason },
-    ...(req.render === 'browser' ? { browser: { device: req.device, user_agent: userAgent, pages_rendered: bStats.rendered, blocked_requests: bStats.blocked_requests, blocked_websockets: bStats.blocked_websockets, pages_refused: bStats.refused_pages } } : {}),
+    ...(req.render === 'browser' ? { browser: { device: req.device, user_agent: userAgent, pages_rendered: bStats.rendered, blocked_requests: bStats.blocked_requests, blocked_connections: bStats.blocked_connections ?? 0, blocked_websockets: bStats.blocked_websockets, pages_refused: bStats.refused_pages } } : {}),
     ...(store ? { capture: { enabled: true, stored: cap.stored, not_stored: Object.values(cap.notStored).reduce((n, u) => n + u.length, 0) } } : {}),
     records, failures: failures.slice(0, 50), refused: refused.slice(0, 50),
     limitations: [

@@ -3,6 +3,7 @@
 - **Crawlee** (`@crawlee/cheerio`, `@crawlee/core`, `@crawlee/playwright`): Apache License 2.0, © Apify Technologies s.r.o. https://github.com/apify/crawlee
 - **cheerio**: MIT License. https://github.com/cheeriojs/cheerio
 - **zod**: MIT License. https://github.com/colinhacks/zod
+- **proxy-chain** (`proxy-chain`): Apache License 2.0, © Apify Technologies s.r.o. https://github.com/apify/proxy-chain
 - **Playwright** (`playwright`): Apache License 2.0, © Microsoft Corporation. https://github.com/microsoft/playwright
 - **Chromium** (headless shell, in the `-browser` image only, downloaded by Playwright at build time): BSD-style and other
   open-source licenses, © The Chromium Authors. https://www.chromium.org/

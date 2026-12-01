@@ -3,17 +3,18 @@
 // Off unless CRAWL_BROWSER=true. The light image has no Chromium; the browser image (tag suffix -browser) does.
 // Playwright and @crawlee/playwright are imported only when a browser crawl runs, so the light image never loads them.
 //
-// Address guard, the same model as SerpVet's Camoufox reader:
-//   1. Every request the page makes goes through page.route(): checkUrl() before it leaves; refused ones are aborted
-//      (counted, the page is kept, because nothing was fetched).
-//   2. Playwright's route() does not see redirect hops, and DNS can change between the check and the connection. So
-//      after the load, every URL the browser requested (including each redirect hop) is checked again, and so is the
-//      IP address the browser actually connected to for every response. Any non-public hop that was not stopped by
-//      step 1 refuses the whole page: no record, no capture, no content returned.
-//   The container's egress firewall is still the layer that stops the hop itself; this layer guarantees nothing
-//   private is returned.
+// Address guard, in three layers:
+//   1. Connect time. Chromium sends ALL its traffic (loopback included) through a guard proxy in this process. The proxy
+//      checks every host and port before it connects, including redirect hops and WebSocket tunnels, and resolves DNS
+//      itself, connecting only to the address it vetted (no DNS-rebinding gap). A refused connection never happens.
+//   2. Before each request: page.route() runs checkUrl() and aborts refused requests (counted; the page is kept).
+//   3. After the load: every URL the browser requested, including each redirect hop, is checked again; any non-public
+//      hop refuses the whole page (no record, no capture), as SerpVet's Camoufox reader does.
+// Peer addresses (response.serverAddr()) are not used: Chromium always reports the proxy it connected through.
 // WebSockets are closed, service workers are blocked (so route() sees every request) and WebRTC is limited to proxied
 // UDP, so none of them can reach around the guard.
+import { lookup } from 'node:dns';
+import net from 'node:net';
 import { checkUrl, isPrivateIp, UrlRefused } from './ssrf.mjs';
 
 // Playwright device descriptors. Chromium-based (Android) devices, so the user agent matches the browser that renders.
@@ -90,7 +91,7 @@ export class PageGuard {
     if (typeof page.routeWebSocket === 'function') await page.routeWebSocket(/.*/, ws => { this.websockets++; ws.close({ code: 1008, reason: 'blocked' }); });
   }
 
-  // -> { ok: true } | { ok: false, url, reason }. Checks every hop the guard did not stop, then the connected peers.
+  // -> { ok: true } | { ok: false, url, reason }. Checks every hop the route guard did not stop (redirects included).
   async verify(page, mainResponse) {
     const hops = [];
     for (const r of this.seen) if (!this.aborted.has(r)) hops.push(r.url());
@@ -100,20 +101,63 @@ export class PageGuard {
       const reason = await this.reasonFor(url);
       if (reason) return { ok: false, url, reason: 'non_public_hop' };
     }
-    const allow = this.policy.allowPrivateHosts || new Set();
-    for (const r of this.responses) {
-      if (allow.has(hostOf(r.url()))) continue;
-      let addr = null; try { addr = await r.serverAddr(); } catch { /* served from cache or aborted: nothing connected */ }
-      if (addr?.ipAddress && isPrivateIp(String(addr.ipAddress).replace(/^\[|\]$/g, ''))) return { ok: false, url: r.url(), reason: 'non_public_peer' };
-    }
     return { ok: true };
   }
 }
 
+// Connect-time guard: a proxy-chain server on 127.0.0.1 that Chromium is launched with. Every connection the browser
+// opens (HTTP requests, HTTPS and WebSocket tunnels, redirect hops) passes check(); a refused one gets 403 and is never
+// opened. DNS is resolved here and the connection goes to the vetted address. With CRAWL_PROXY_URL the traffic is
+// chained to that proxy after the same host check (the upstream proxy then resolves the name itself).
+export class GuardProxy {
+  constructor(policy, { resolver = lookup } = {}) { this.policy = policy; this.resolver = resolver; this.blocked = []; this.server = null; }
+
+  // -> null when allowed, else the reason. The same rules as checkUrl(), for a host and port.
+  async check(hostname, port) {
+    const host = String(hostname || '').replace(/^\[|\]$/g, '');
+    const url = `http://${net.isIPv6(host) ? `[${host}]` : host}:${Number(port) || 80}/`;
+    try { await checkUrl(url, this.policy, (h, o) => new Promise((res, rej) => this.resolver(h, o, (e, a) => (e ? rej(e) : res(a))))); return null; } catch (e) { return e instanceof UrlRefused ? e.reason : 'invalid_url'; }
+  }
+
+  // dns.lookup replacement for outgoing connections: refuses private answers, so the address connected to is a vetted one.
+  vettedLookup(hostname, options, callback) {
+    if (typeof options === 'function') { callback = options; options = {}; }
+    const allow = this.policy.allowPrivateHosts || new Set();
+    this.resolver(hostname, { ...options, all: true, verbatim: true }, (err, addrs) => {
+      if (err) return callback(err);
+      const list = Array.isArray(addrs) ? addrs : [{ address: addrs, family: net.isIP(addrs) }];
+      if (!list.length || (!allow.has(String(hostname).toLowerCase()) && list.some(a => isPrivateIp(a.address)))) {
+        return callback(Object.assign(new Error('private_address'), { code: 'EPRIVATE' }));
+      }
+      if (options.all) return callback(null, list);
+      return callback(null, list[0].address, list[0].family);
+    });
+  }
+
+  async start() {
+    const { Server, RequestError } = await import('proxy-chain');
+    this.server = new Server({
+      port: 0, host: '127.0.0.1', verbose: false,
+      prepareRequestFunction: async ({ hostname, port }) => {
+        const reason = await this.check(hostname, port);
+        if (reason) { this.blocked.push({ host: hostname, port, reason, at: Date.now() }); throw new RequestError('blocked by crawlee-server address guard', 403); }
+        if (this.policy.proxyUrl) return { upstreamProxyUrl: this.policy.proxyUrl };
+        return { dnsLookup: (h, o, cb) => this.vettedLookup(h, o, cb) };
+      },
+    });
+    this.server.on('requestFailed', () => {});   // refused and failed targets are reported by the crawl, not logged here
+    await this.server.listen();
+    return `http://127.0.0.1:${this.server.port}`;
+  }
+
+  async close() { if (this.server) await this.server.close(true).catch(() => {}); this.server = null; }
+}
+
 // Loads Playwright lazily and returns what a browser crawl needs. Throws 'browser_unavailable' if it cannot load.
-export async function loadBrowserKit(policy, device) {
+export async function loadBrowserKit(policy, device, proxyServer) {
   let crawlee, playwright;
   try { [crawlee, playwright] = await Promise.all([import('@crawlee/playwright'), import('playwright')]); } catch { throw Error('browser_unavailable'); }
+  if (!proxyServer) throw Error('guard_proxy_required');
   const context = { ...deviceOptions(device, playwright.devices), serviceWorkers: 'block', acceptDownloads: false, javaScriptEnabled: true };
   return {
     PlaywrightCrawler: crawlee.PlaywrightCrawler,
@@ -122,7 +166,8 @@ export async function loadBrowserKit(policy, device) {
       launchContext: {
         launcher: playwright.chromium,
         useIncognitoPages: true,           // one fresh context per page, created with the device options below
-        launchOptions: { headless: true, args: [...CHROMIUM_ARGS], ...(policy.executablePath ? { executablePath: policy.executablePath } : {}) },
+        // All traffic through the guard proxy; "<-loopback>" removes Chromium's built-in bypass for localhost/127.0.0.1.
+        launchOptions: { headless: true, args: [...CHROMIUM_ARGS], proxy: { server: proxyServer, bypass: '<-loopback>' }, ...(policy.executablePath ? { executablePath: policy.executablePath } : {}) },
       },
       browserPoolOptions: {
         useFingerprints: false,            // the device descriptor decides the user agent and screen, nothing random

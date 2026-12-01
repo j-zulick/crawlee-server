@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 2.3.1 — Dec 2026
+
+### Fixed
+- Browser mode refused every real page with `non_public_peer` (found by the published-image check on 2.3.0-browser).
+  Crawlee's browser pool launches Chromium through a local proxy, so `response.serverAddr()` always reports
+  `127.0.0.1`. The fixture tests did not catch it because the test host is allow-listed, which skipped that check.
+  The standard (light) image is not affected.
+
+### Changed
+- The address guard in browser mode now works at connect time. Chromium sends all its traffic, loopback included, through a
+  guard proxy in the server process (proxy-chain). The proxy checks every host and port before connecting, including
+  redirect hops and WebSocket tunnels, and resolves DNS itself so the connection goes to the vetted address (no
+  DNS-rebinding gap). A redirect to a private address is now prevented, not only detected afterwards. The route and
+  post-load hop checks stay; the peer-address check is removed. `browser.blocked_connections` counts refused
+  connections. `CRAWL_PROXY_URL` in browser mode is chained behind the guard proxy.
+- `proxy-chain` 2.7.1 is now a direct dependency (it was already installed through Crawlee).
+
 ## 2.3.0 — Nov 2026
 
 ### Added
