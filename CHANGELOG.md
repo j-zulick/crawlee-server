@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- DEPLOYMENT.md: the Firecrawl section now links to the fork's operating guide for deploying, rebuilding and
+  smoke-testing Firecrawl, and keeps only the crawlee-server settings and the `/healthz` check.
+
 - Docs and Komodo examples pinned to 2.3.1 (2.3.1-browser for browser mode); the browser image check (`browser-capture`)
   runs on pull requests too and prints `refused` and the `browser` block.
 - README: the integration is SerpVet (public, linked), not "Evidence Search, not yet public".
