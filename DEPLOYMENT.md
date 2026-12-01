@@ -6,7 +6,7 @@ crawlee-server runs on any Docker host. These steps use [Komodo](https://komo.do
 ## Release → deploy
 
 1. Tag a release (`git tag v2.2.1 && git push origin v2.2.1`, or a GitHub release). The `release` workflow publishes
-   `ghcr.io/j-zulick/crawlee-server:2.2.1` for amd64 and arm64.
+   `ghcr.io/j-zulick/crawlee-server:2.2.1` for amd64 and arm64, and from 2.3.0 also `:<version>-browser` (with Chromium).
 2. On the server, create the secrets once (never printed). The container runs as uid 1000:
    ```bash
    ssh <user>@<host>
@@ -94,6 +94,28 @@ by its Compose project name. Keep `REDIS_URL` and `POSTGRES_PASSWORD` in the sta
 
 **Connect crawlee-server.** Set `FIRECRAWL_URL` (and `FIRECRAWL_API_KEY_FILE` if Firecrawl sits behind a token) in the
 `crawlee-server` stack, Deploy, and check that `/healthz` reports `"firecrawl":true`.
+
+## Browser mode (optional, 2.3.0)
+
+Callers that need `render: "browser"` (Chromium with desktop, mobile or tablet views; see
+[docs/BROWSER.md](docs/BROWSER.md)) need the `-browser` image. It answers everything the light image does, so it
+replaces it in the same stack.
+
+1. **Check room on the host.** The container may use up to 2 GB plus 1 GB of shared memory under load:
+   `free -m` should show at least ~2 GB available beyond what the other stacks use.
+2. **Stack.** Use [`deploy/komodo/compose.browser.yaml`](deploy/komodo/compose.browser.yaml): image
+   `ghcr.io/j-zulick/crawlee-server:<version>-browser`, `init: true`, `shm_size: 1g`, `mem_limit: 2g`, `/tmp` 512 MB,
+   `pids_limit: 512`. Keep the token mount, Firecrawl settings and capture volume as in the light stack. Deploy.
+3. **Verify.** `/healthz` shows the version and `"browser":{"devices":["desktop","mobile","tablet"]}`. Then:
+   ```bash
+   curl -s http://127.0.0.1:8794/v1/crawl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+     -d '{"start_urls":["https://books.toscrape.com/"],"mode":"page","render":"browser","device":"mobile"}' \
+     | jq '.browser, .records[0].fetched_via, .records[0].device'
+   ```
+   Or run `VARIANT=browser bash deploy/komodo/verify-image.sh` (pulls the image, renders one page as a phone, checks the
+   capture's SHA-256 and its `device` and `fetch_method`).
+4. **Roll back** to the light image tag (or the previous `-browser` tag) and Deploy; callers then get 400
+   `browser_not_configured` for browser requests and everything else keeps working.
 
 ## Page captures (optional)
 

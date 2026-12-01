@@ -7,7 +7,8 @@
 
 **TL;DR:** a self-hosted crawling API. Give it a site and get back structured records instead of raw HTML.
 [Crawlee](https://crawlee.dev) handles the fast, bounded crawl; [Firecrawl](https://github.com/firecrawl/firecrawl)
-renders the pages that need JavaScript or block plain requests. Every record says where each field came from and how
+renders the pages that need JavaScript or block plain requests, and an optional browser mode renders pages in Chromium
+as a desktop, phone or tablet. Every record says where each field came from and how
 the page was fetched. One container, one token, safe against requests to private addresses.
 
 - **What:** `POST /v1/crawl` → records (title, text, schema.org product data, your own CSS fields, or vehicle listings).
@@ -43,6 +44,15 @@ docker run ... -e FIRECRAWL_URL=https://your-firecrawl.example -e FIRECRAWL_API_
 #   { "start_urls": ["https://www.groupon.com/travel/luxury"], "render": "auto", "max_pages": 5 }
 ```
 
+Browser mode with device views (2.3.0) needs the `-browser` image, which adds Chromium (see
+[docs/BROWSER.md](docs/BROWSER.md)):
+
+```bash
+docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.3.0-browser
+# then, for example:
+#   { "start_urls": ["https://example.com/listings"], "mode": "page", "render": "browser", "device": "mobile" }
+```
+
 Keep `max_pages` small when you point it at someone else's site.
 
 ## How it works
@@ -69,7 +79,8 @@ Crawlee owns the queue, limits, robots.txt, SSRF checks and extraction. Firecraw
 |---|---|---|
 | `start_urls` | required | 1–10 pages to start from; the crawl stays on these hostnames |
 | `mode` | `crawl` | `page` (start URLs only), `crawl` (follow links, depth ≤ 3), `sitemap` (`/sitemap.xml`), `map` (Firecrawl site map) |
-| `render` | `auto` | `auto` (Firecrawl only when needed), `never`, `always`; needs `FIRECRAWL_URL` |
+| `render` | `auto` | `auto` (Firecrawl only when needed), `never`, `always` (these need `FIRECRAWL_URL`), or `browser` (Chromium, `-browser` image; see [docs/BROWSER.md](docs/BROWSER.md)) |
+| `device` | `desktop` | with `render: "browser"`: `desktop`, `mobile` or `tablet` (screen size, user agent and touch per device) |
 | `profile` | `generic` | `generic` or `vehicle` |
 | `include_patterns` / `exclude_patterns` | — | globs; `*` = one path segment, `**` = anything |
 | `selectors` | — | named CSS selectors to return as fields (generic) or to override fields (vehicle) |
@@ -77,12 +88,16 @@ Crawlee owns the queue, limits, robots.txt, SSRF checks and extraction. Firecraw
 | `capture` | `false` | `true` stores the raw page for each record and adds `capture_id`, `sha256` and `fetched_at` to it (see [docs/CAPTURE.md](docs/CAPTURE.md)) |
 
 The response has `status`, `stats`, `records`, `failures`, `refused` (with reasons), a `firecrawl` block (pages
-rendered, blocked pages recovered, failures) and `limitations`.
+rendered, blocked pages recovered, failures), a `browser` block in browser mode (device, user agent, pages rendered,
+requests blocked by the address guard) and `limitations`.
 
 Errors from `POST /v1/crawl`:
 
 | Status | Meaning |
 |---|---|
+| 400 `browser_not_configured` | `render: "browser"` on the light image; use the `-browser` image |
+| 400 `device_requires_render_browser` / `device_must_be_desktop_mobile_or_tablet` | `device` without browser mode, or an unknown device |
+| 503 `browser_unavailable` | browser mode is on but Playwright could not be loaded |
 | 400 `url_refused` | one or more start URLs failed the address guard. `refused` lists each one as `{ "url", "reason" }` (reasons such as `private_address`, `private_host`, `dns_failed`, `port_not_allowed`, `scheme_not_allowed`, `credentials_in_url`, `invalid_url`); `reason` repeats the first. No IP addresses are returned, and nothing is crawled |
 
 ## Reading captures
@@ -114,9 +129,9 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 | Vehicle listings: JSON-LD → microdata → selectors, per-field `extractor`, VIN check digit | **Demonstrated:** offline fixture site, ≥ 98% field accuracy asserted |
 | Firecrawl rendering (`render=auto/always`), blocked-page recovery, `mode=map`, render budget | **Demonstrated** against a fake Firecrawl API in `test/firecrawl.test.mjs` |
 | SSRF guard: private, loopback, link-local, metadata and CGNAT addresses refused, including after redirects and for Firecrawl's final URL | **Demonstrated** |
+| Browser mode (`render=browser`) with `desktop` / `mobile` / `tablet` device views, address guard on every request the browser makes, rendered-DOM captures | **Demonstrated:** `test/browser.test.mjs` against Chromium (CI `browser` job, and the browser image build) |
 | Firecrawl against a live self-hosted instance | **Locally verified:** see [CHANGELOG](CHANGELOG.md) |
-| Playwright browser mode as an alternative to Firecrawl | **Proposed** (v2.1) |
-| Durable jobs that survive restarts | **Proposed** (v2.3) |
+| Durable jobs that survive restarts | **Proposed** (v2.4.0) |
 | Hash-checked page captures (`capture: true`): raw body, SHA-256, fetch time | **Demonstrated:** tests in `test/capture.test.mjs` and a [published-image check](https://github.com/j-zulick/crawlee-server/actions/runs/45897364296) that read back a captured fixture page from a writable volume with a read-only root |
 
 ## Server settings
@@ -129,6 +144,9 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 | `CRAWL_PROXY_URL`, `CRAWL_USER_AGENT` | — | outbound proxy, user agent |
 | `FIRECRAWL_URL`, `FIRECRAWL_API_KEY_FILE` | off | enable Firecrawl; the key is never logged or returned |
 | `FIRECRAWL_MAX_RENDERS`, `FIRECRAWL_CONCURRENCY`, `FIRECRAWL_TIMEOUT_MS` | 25, 2, 45000 | Firecrawl budget per crawl |
+| `CRAWL_BROWSER` | `false` | `true` turns on `render=browser` (set in the `-browser` image) |
+| `CRAWL_BROWSER_MAX_CONCURRENCY`, `CRAWL_BROWSER_TIMEOUT_SECS`, `CRAWL_BROWSER_SETTLE_MS` | 2, 30, 3000 | browser pages at once, navigation timeout, extra wait for network idle |
+| `CRAWL_BROWSER_EXECUTABLE` | — | another Chromium/Chrome binary instead of Playwright's |
 | `CRAWL_CAPTURE_DIR` | — | writable directory for page captures; without it `capture: true` returns `partial` |
 | `CRAWL_CAPTURE_DEFAULT` | `false` | `true` captures when a request omits `capture` |
 | `CRAWL_CAPTURE_READS_PER_MIN` | 60 | capture reads per client per minute |
@@ -137,7 +155,8 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 ## Security
 
 - Bind it to localhost or a private network; `/healthz` is the only route without the token.
-- Container: read-only filesystem, no Linux capabilities, memory/CPU/process limits (see `compose.yaml`).
+- Container: read-only filesystem, no Linux capabilities, memory/CPU/process limits (see `compose.yaml`). The
+  `-browser` image needs 2 GB, 1 GB of shared memory and an init process; the light image stays at 768 MB.
 - Report issues privately: [SECURITY.md](SECURITY.md).
 
 ## Integrations
@@ -150,8 +169,10 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 
 ```bash
 npm ci && npm test          # offline: fixture site + fake Firecrawl, no internet needed (Node 22, 24 or 26)
+npx playwright install --only-shell chromium   # optional: runs the browser-mode tests too (skipped without Chromium)
 npm run coverage            # same tests plus a coverage report; fails under the thresholds (see test/README.md)
 docker build -t crawlee-server .   # the build runs the tests too
+docker build --target browser -t crawlee-server:browser .   # browser image; its build runs the browser tests
 ```
 
 ## History, credits and AI assistance
