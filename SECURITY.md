@@ -10,6 +10,16 @@ Design notes: the service is meant to sit on localhost or a private network behi
 checked before every request, after every redirect and after Firecrawl rendering. The Firecrawl key is read from a
 file and never returned.
 
+## Browser mode (2.3.0)
+
+In `render=browser` the page decides what Chromium fetches, so every request goes through the address guard before it
+leaves (`page.route()`). Redirect hops, which `route()` does not see, and the IP address actually connected to (which
+can differ from the checked DNS answer) are verified after the load; any non-public hop refuses the page and nothing
+from it is returned or stored. WebSockets are closed, service workers blocked and WebRTC limited to proxied UDP.
+Known limit: a redirect hop to a private address is detected after the browser followed it, not prevented; an egress
+firewall on the host stops the hop itself. Chromium runs without its own sandbox (Playwright's default in containers),
+as the unprivileged `node` user with no capabilities and a read-only root. Details: [docs/BROWSER.md](docs/BROWSER.md).
+
 ## Threat model: page captures (2.2.0)
 
 Captures (`capture: true`) store the raw bytes a crawl received, with a SHA-256, fetch time and the owning `client_id`.

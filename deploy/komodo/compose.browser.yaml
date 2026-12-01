@@ -1,0 +1,41 @@
+# Browser variant of the Komodo stack (crawlee-server 2.3.0+): the -browser image with Chromium, for render=browser and
+# device views (desktop, mobile, tablet). It serves every request the light image does, so it replaces compose.yaml in
+# the same stack; use it only where a caller needs browser mode, and keep compose.yaml otherwise.
+# Sized for Chromium: 2 GB memory, 1 GB shared memory (/dev/shm) and an init process. Check the host has ~2 GB free first.
+services:
+  crawlee-server:
+    image: ghcr.io/j-zulick/crawlee-server:2.3.0-browser   # pin an exact release tag, with the -browser suffix
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:8794:8794"
+      # Same note as compose.yaml: enable only after confirming your Docker bridge gateway.
+      # - "172.17.0.1:8794:8794"
+    environment:
+      CRAWL_TOKEN_FILE: /run/secrets/crawl.token
+      CRAWL_MAX_PAGES: "300"
+      CRAWL_MAX_CONCURRENCY: "5"
+      CRAWL_MAX_SECONDS: "150"
+      CRAWL_BROWSER_MAX_CONCURRENCY: "2"   # browser pages at once; each Chromium page needs roughly 200-400 MB
+      # FIRECRAWL_URL: https://<your-firecrawl-host>
+      # FIRECRAWL_API_KEY_FILE: /run/secrets/firecrawl.key
+      CRAWL_CAPTURE_DEFAULT: "false"
+    volumes:
+      - /path/on/host/crawl.token:/run/secrets/crawl.token:ro
+      # - /path/on/host/firecrawl.key:/run/secrets/firecrawl.key:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m   # Chromium's profile and temp files
+    shm_size: 1g
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 512
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"

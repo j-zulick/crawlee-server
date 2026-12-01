@@ -13,7 +13,7 @@
       "required": ["enabled", "render", "pages_rendered", "http_failures_recovered", "map_urls_found", "render_budget_skips", "failures"],
       "properties": {
         "enabled": { "type": "boolean" },
-        "render": { "enum": ["auto", "never", "always"] },
+        "render": { "enum": ["auto", "never", "always", "browser"] },
         "pages_rendered": { "type": "integer", "minimum": 0 },
         "http_failures_recovered": { "type": "integer", "minimum": 0 },
         "map_urls_found": { "type": "integer", "minimum": 0 },
@@ -48,10 +48,24 @@
       "items": {
         "type": "object",
         "properties": {
+          "fetched_via": { "enum": ["http", "firecrawl", "browser"] },
+          "device": { "enum": ["desktop", "mobile", "tablet"] },
           "capture_id": { "type": "string", "pattern": "^[0-9a-f]{48}$" },
           "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "fetched_at": { "type": "string", "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$" }
         }
+      }
+    },
+    "browser": {
+      "type": "object",
+      "required": ["device", "user_agent", "pages_rendered", "blocked_requests", "blocked_websockets", "pages_refused"],
+      "properties": {
+        "device": { "enum": ["desktop", "mobile", "tablet"] },
+        "user_agent": { "type": ["string", "null"] },
+        "pages_rendered": { "type": "integer", "minimum": 0 },
+        "blocked_requests": { "type": "integer", "minimum": 0 },
+        "blocked_websockets": { "type": "integer", "minimum": 0 },
+        "pages_refused": { "type": "integer", "minimum": 0 }
       }
     },
     "capture": {

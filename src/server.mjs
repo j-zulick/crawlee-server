@@ -7,6 +7,7 @@ import { runCrawl, crawlPolicy, BadRequest } from './crawl.mjs';
 import { UrlRefused } from './ssrf.mjs';
 import { storeFor, isCaptureId, sha256Hex, captureMacKey } from './capture.mjs';
 import { makeResolveClient, ownsCapture } from './client.mjs';
+import { DEVICE_NAMES } from './browser.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -33,7 +34,7 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
     if (!r || r.w !== w) { reads.clear(); reads.set(id, { w, n: 1 }); return true; }
     return ++r.n <= readLimit;
   };
-  const META_FIELDS = ['capture_id', 'url', 'requested_url', 'fetched_at', 'http_status', 'content_type', 'size_bytes', 'sha256', 'fetch_method', 'rendered', 'recovered', 'crawl_id'];
+  const META_FIELDS = ['capture_id', 'url', 'requested_url', 'fetched_at', 'http_status', 'content_type', 'size_bytes', 'sha256', 'fetch_method', 'rendered', 'recovered', 'device', 'user_agent', 'crawl_id'];
   const safeHeader = v => (/^[\x20-\x7e]*$/.test(String(v)) ? String(v) : encodeURI(String(v)).replace(/[^\x20-\x7e]/g, ''));
   const safeType = v => (typeof v === 'string' && /^[\w.+-]+\/[\w.+-]+(; ?[\w.-]+=[\w.\-"]+)*$/.test(v) ? v : 'application/octet-stream');
   const NOT_FOUND = { error: 'capture_not_found' };
@@ -63,7 +64,7 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
 
   const server = http.createServer(async (req, res) => {
     try {
-      if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true, version: VERSION, firecrawl: !!policy.firecrawl, robots: policy.respectRobots ? 'respected' : 'ignored', running, queued: waiters.length, served });
+      if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true, version: VERSION, firecrawl: !!policy.firecrawl, browser: policy.browser ? { devices: DEVICE_NAMES } : false, robots: policy.respectRobots ? 'respected' : 'ignored', running, queued: waiters.length, served });
       const clientId = resolveClient(req);
       if (!clientId) return send(res, 401, { error: 'unauthorized' });
       if (req.method === 'GET' && req.url.startsWith('/v1/captures/')) return await serveCapture(req, res, clientId);
@@ -78,6 +79,7 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
     } catch (e) {
       if (e instanceof BadRequest) return send(res, 400, { error: e.message });
       if (e instanceof UrlRefused) return send(res, 400, { error: 'url_refused', reason: e.reason, ...(e.refused && { refused: e.refused }) });
+      if (e?.message === 'browser_unavailable') return send(res, 503, { error: 'browser_unavailable' });
       console.error('crawl_error', e?.name, String(e?.message || '').slice(0, 200));
       return send(res, 500, { error: 'crawl_failed' });
     }

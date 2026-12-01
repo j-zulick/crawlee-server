@@ -1,8 +1,11 @@
 # Third-party notices
 
-- **Crawlee** (`@crawlee/cheerio`, `@crawlee/core`): Apache License 2.0, © Apify Technologies s.r.o. https://github.com/apify/crawlee
+- **Crawlee** (`@crawlee/cheerio`, `@crawlee/core`, `@crawlee/playwright`): Apache License 2.0, © Apify Technologies s.r.o. https://github.com/apify/crawlee
 - **cheerio**: MIT License. https://github.com/cheeriojs/cheerio
 - **zod**: MIT License. https://github.com/colinhacks/zod
+- **Playwright** (`playwright`): Apache License 2.0, © Microsoft Corporation. https://github.com/microsoft/playwright
+- **Chromium** (headless shell, in the `-browser` image only, downloaded by Playwright at build time): BSD-style and other
+  open-source licenses, © The Chromium Authors. https://www.chromium.org/
 
 All code in `src/` and `test/` (2.0) was written for this project from the libraries' public documentation and schema.org definitions.
 

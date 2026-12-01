@@ -251,5 +251,5 @@ test('captured page content never appears in logs or /healthz', async t => {
     assert.equal(health.includes(needle), false, 'healthz: ' + needle);
   }
   for (const s of [crawled.records[0].capture_id, crawled.records[0].sha256]) assert.equal(health.includes(s), false);
-  assert.deepEqual(Object.keys(JSON.parse(health)).sort(), ['firecrawl', 'ok', 'queued', 'robots', 'running', 'served', 'version']);
+  assert.deepEqual(Object.keys(JSON.parse(health)).sort(), ['browser', 'firecrawl', 'ok', 'queued', 'robots', 'running', 'served', 'version']);
 });

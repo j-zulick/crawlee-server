@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## 2.3.0 — Nov 2026
+
+### Added
+- Browser mode: `render: "browser"` fetches pages with Chromium through Crawlee's `PlaywrightCrawler`, with
+  `device: "desktop" | "mobile" | "tablet"` (Playwright descriptors Desktop Chrome, Pixel 7 and Galaxy Tab S9: screen
+  size, user agent, scale and touch). Records get `fetched_via: "browser"` and `device`; responses get a `browser`
+  block. Same queue, limits, robots.txt and extraction as the other modes. See [docs/BROWSER.md](docs/BROWSER.md).
+- Address guard on everything the browser loads: each request is checked before it leaves (`page.route()`); after the
+  load every requested URL, including redirect hops, and the IP address actually connected to are checked again, and a
+  non-public hop refuses the whole page (`non_public_hop`, `non_public_peer`). WebSockets closed, service workers
+  blocked, WebRTC limited to proxied UDP.
+- Browser captures: with `capture: true` the rendered DOM is stored and hashed like other captures; metadata adds
+  `device` and `user_agent` (also returned by `GET /v1/captures/:id/meta`), with `fetch_method: "browser"`.
+- Browser image `ghcr.io/j-zulick/crawlee-server:<version>-browser` (Dockerfile target `browser`, Chromium headless
+  shell, `CRAWL_BROWSER=true`), published for amd64 and arm64 next to the unchanged light image. Its build runs the
+  browser tests on amd64. Sized in `deploy/komodo/compose.browser.yaml` and the `browser` profile of `compose.yaml`:
+  2 GB memory, 1 GB shared memory, init process, 512 MB `/tmp`, 512 processes.
+- Settings `CRAWL_BROWSER`, `CRAWL_BROWSER_MAX_CONCURRENCY`, `CRAWL_BROWSER_TIMEOUT_SECS`, `CRAWL_BROWSER_SETTLE_MS`,
+  `CRAWL_BROWSER_EXECUTABLE`. `/healthz` reports `browser` (`false`, or the device list).
+- CI: a `browser` job runs the tests with Chromium (browser tests required, coverage thresholds checked); the required
+  `tests` check now includes it. The docker job also builds the browser image. `verify-image.sh` has a
+  `VARIANT=browser` check (manual run until the pins move to 2.3.0).
+
+### Changed
+- Dependencies: `@crawlee/playwright` 3.18.2 and `playwright` 1.65.1 (loaded only in browser mode). `npm audit` shows
+  no new advisory: the existing minimatch advisory via `@crawlee/*` now also lists the browser packages.
+- README status table: browser mode is demonstrated in 2.3.0 (it was labelled "Proposed (v2.1)", but 2.1.0 shipped
+  without it); durable jobs move to 2.4.0.
+
 ## 2.2.1 — Nov 2026
 
 - Non-HTML responses (e.g. a JSON 404) are reported as `failures: [{ url, error: "http_<status>" | "non_html" }]` instead of `$ is not a function`; extraction is skipped for them.

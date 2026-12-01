@@ -22,9 +22,11 @@ Two files per capture in `CRAWL_CAPTURE_DIR`, both mode 0600:
 
 - `<capture_id>.body`: the response body exactly as received, after HTTP content-decoding (gzip and the like) and
   before any charset decoding. For a page rendered through Firecrawl: the rendered HTML used for extraction, as UTF-8.
+  For a page fetched in browser mode (`render: "browser"`): the rendered DOM used for extraction, as UTF-8.
 - `<capture_id>.json`: `capture_id`, `url` (final, after redirects), `requested_url`, `fetched_at`, `http_status`,
-  `content_type`, `size_bytes`, `sha256`, `fetch_method` (the record's `fetched_via`: `http` or `firecrawl`),
-  `rendered`, `recovered` (plain HTTP failed and Firecrawl fetched it), `client_id`, `crawl_id`, `mac`. The `mac` is an HMAC-SHA-256
+  `content_type`, `size_bytes`, `sha256`, `fetch_method` (the record's `fetched_via`: `http`, `firecrawl` or
+  `browser`), `rendered`, `recovered` (plain HTTP failed and Firecrawl fetched it), `device` and `user_agent` (browser
+  mode only: the emulated device and the exact user agent sent), `client_id`, `crawl_id`, `mac`. The `mac` is an HMAC-SHA-256
   over all other fields, keyed from the server token; a read whose metadata fails it returns 500 `capture_corrupt`
   (see [SECURITY.md](../SECURITY.md)).
 
@@ -52,7 +54,8 @@ only when its `.json` exists, so a crash never leaves a half-written capture tha
 - The body response recomputes SHA-256 and compares it to the stored value. A mismatch returns 500 `capture_corrupt`
   with no body, and the server logs the capture id only. `/meta` returns the stored hash without rereading the body.
 - `/meta` fields: `capture_id`, `url`, `requested_url`, `fetched_at`, `http_status`, `content_type`, `size_bytes`,
-  `sha256`, `fetch_method`, `rendered`, `recovered`, `crawl_id`. `client_id` is never returned.
+  `sha256`, `fetch_method`, `rendered`, `recovered`, `device` and `user_agent` (browser captures), `crawl_id`.
+  `client_id` is never returned.
 - Bodies are served as attachments with `Content-Security-Policy: sandbox` and `nosniff`. A stored content type that
   is not a plain `type/subtype` with simple parameters is replaced by `application/octet-stream`.
 - Reads bypass the crawl queue, so they work while a crawl runs. The limit is `CRAWL_CAPTURE_READS_PER_MIN` per client

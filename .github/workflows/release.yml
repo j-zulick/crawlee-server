@@ -1,5 +1,6 @@
-# On a version tag (v2.0.0 …): build the image for amd64 and arm64, push it to GHCR with an SBOM and build
-# provenance, and attest it. Deploying is then `docker pull ghcr.io/j-zulick/crawlee-server:<version>`.
+# On a version tag (v2.0.0 …): build both images for amd64 and arm64, push them to GHCR with an SBOM and build
+# provenance, and attest them. Deploying is then `docker pull ghcr.io/j-zulick/crawlee-server:<version>`, or
+# `:<version>-browser` for the image with Chromium (render=browser, from 2.3.0).
 name: release
 on:
   push:
@@ -53,4 +54,35 @@ jobs:
         with:
           subject-name: ghcr.io/${{ github.repository }}
           subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      # Browser image: same tag plus "-browser" (e.g. 2.3.0-browser, 2.3-browser). The build runs the browser tests on amd64.
+      - id: meta-browser
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: |
+            suffix=-browser,onlatest=true
+          tags: |
+            type=semver,pattern={{version}},value=${{ github.event.inputs.tag || github.ref_name }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ github.event.inputs.tag || github.ref_name }}
+          labels: |
+            org.opencontainers.image.title=crawlee-server (browser)
+            org.opencontainers.image.licenses=MIT
+      - id: build-browser
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: browser
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta-browser.outputs.tags }}
+          labels: ${{ steps.meta-browser.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha,scope=browser
+          cache-to: type=gha,mode=max,scope=browser
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.build-browser.outputs.digest }}
           push-to-registry: true

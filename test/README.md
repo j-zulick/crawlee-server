@@ -22,7 +22,19 @@ npm run check                             # syntax check of src/*.mjs, then the 
 | `crawl-response.test.mjs` | Response shape against `crawl-response.schema.json` |
 | `capture.test.mjs` | Page captures: byte-identical body and SHA-256, redirects, size caps, unwritable directory, atomic writes (SIGKILL mid-write), TTL sweep |
 | `captures.security.test.mjs` | Tamper (edited, truncated, deleted, swapped bodies; edited metadata), cross-client ownership, 401s, path traversal, no page content in logs or `/healthz` |
+| `browser.test.mjs` | Browser mode: settings, validation, device descriptors, address-guard decisions (always run); device views, JavaScript-only listings, private redirect/subresource/WebSocket blocking and browser captures (need Chromium, skipped without it) |
 | `fixture-site.mjs` | Helper, not a test: the local site the crawls run against |
+
+## Browser tests
+
+The crawl tests in `browser.test.mjs` need Chromium and skip without it. To run them:
+
+```bash
+npx playwright install --only-shell chromium      # or: CRAWL_BROWSER_EXECUTABLE=/path/to/chrome
+CRAWL_BROWSER_REQUIRED=1 node --test test/browser.test.mjs   # fails instead of skipping if no browser launches
+```
+
+CI's `browser` job and the browser image build run them with `CRAWL_BROWSER_REQUIRED=1`.
 
 ## Coverage
 
@@ -40,8 +52,9 @@ This runs the same tests with Node's built-in coverage for `src/**` and fails if
 
 The thresholds sit a little under the current numbers so normal changes don't trip them. Raise them in the `coverage`
 script in `package.json` when coverage improves; don't lower them to land a change, add tests instead. The README badge
-is static and states the line threshold, so update it if you change that number. CI runs `npm test` only; coverage is
-checked locally. Needs Node 22.8 or newer.
+is static and states the line threshold, so update it if you change that number. The thresholds assume the browser
+tests ran (without Chromium, `src/crawl.mjs`'s browser path is not covered). CI's `browser` job runs `npm run coverage`
+with Chromium. Needs Node 22.8 or newer.
 
 ## Add a test
 

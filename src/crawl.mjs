@@ -6,6 +6,7 @@ import { load } from 'cheerio';
 import { extractVehicle, extractGeneric, looksLikeListing } from './extract.mjs';
 import { capturePolicy, storeFor, CapturingCheerioCrawler } from './capture.mjs';
 import { Firecrawl, firecrawlPolicy, looksClientRendered } from './firecrawl.mjs';
+import { browserPolicy, loadBrowserKit, PageGuard, DEVICE_NAMES } from './browser.mjs';
 
 log.setLevel(process.env.CRAWL_LOG_LEVEL === 'debug' ? LogLevel.DEBUG : LogLevel.WARNING);
 
@@ -21,6 +22,7 @@ export function crawlPolicy(env = {}) {
     userAgent: env.CRAWL_USER_AGENT || (env.CRAWL_IGNORE_ROBOTS === 'true' ? 'crawlee-server/2.0 (+self-hosted)' : 'crawlee-server/2.0 (+self-hosted; respects robots.txt)'),
     firecrawl: firecrawlPolicy(env),
     capture: capturePolicy(env),
+    browser: browserPolicy(env),
   });
 }
 
@@ -33,10 +35,14 @@ export function validateRequest(body, policy) {
   const mode = body.mode ?? 'crawl';
   if (!['page', 'crawl', 'sitemap', 'map'].includes(mode)) throw new BadRequest('mode_must_be_page_crawl_sitemap_or_map');
   let render = body.render ?? 'auto';
-  if (!['auto', 'never', 'always'].includes(render)) throw new BadRequest('render_must_be_auto_never_or_always');
+  if (!['auto', 'never', 'always', 'browser'].includes(render)) throw new BadRequest('render_must_be_auto_never_always_or_browser');
+  if (render === 'browser' && !policy.browser) throw new BadRequest('browser_not_configured');
+  if (body.device !== undefined && render !== 'browser') throw new BadRequest('device_requires_render_browser');
+  const device = body.device ?? (render === 'browser' ? 'desktop' : null);
+  if (device !== null && !DEVICE_NAMES.includes(device)) throw new BadRequest('device_must_be_desktop_mobile_or_tablet');
   if (!policy.firecrawl) {
     if (render === 'always' || mode === 'map') throw new BadRequest('firecrawl_not_configured');
-    render = 'never';
+    if (render !== 'browser') render = 'never';
   }
   if (body.capture !== undefined && typeof body.capture !== 'boolean') throw new BadRequest('capture_must_be_boolean');
   const profile = body.profile ?? 'generic';
@@ -46,7 +52,7 @@ export function validateRequest(body, policy) {
   if (typeof selectors !== 'object' || Array.isArray(selectors) || Object.keys(selectors).length > 20 || !Object.values(selectors).every(s => typeof s === 'string' && s.length < 300)) throw new BadRequest('selectors_invalid');
   const int = (v, d, lo, hi) => { const n = v === undefined ? d : Number(v); if (!Number.isInteger(n) || n < lo || n > hi) throw new BadRequest('number_out_of_range'); return n; };
   return {
-    start_urls: start, mode, profile, selectors, render,
+    start_urls: start, mode, profile, selectors, render, device,
     include: strs(body.include_patterns, 'include_patterns'),
     exclude: strs(body.exclude_patterns, 'exclude_patterns'),
     link_selector: typeof body.link_selector === 'string' && body.link_selector.length < 300 ? body.link_selector : 'a[href]',
@@ -128,6 +134,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     const w = await store.write(source.bytes, {
       url: source.url, requested_url: source.requested_url, fetched_at: source.fetched_at.toISOString(), http_status: source.http_status,
       content_type: source.content_type, fetch_method: via, rendered: source.rendered, recovered, client_id: clientId, crawl_id: id,
+      ...(source.device ? { device: source.device, user_agent: source.user_agent } : {}),
     });
     if (!w.ok) { if (w.reason === 'write_failed') cap.problem = 'capture_write_failed'; return miss(w.reason); }
     cap.stored++;
@@ -141,10 +148,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       if (req.listings_only && !looksLikeListing(rec)) return;
       const key = rec.vin || finalUrl;
       if (byKey.has(key)) { duplicates++; byKey.get(key).duplicate_urls.push(finalUrl); return; }
-      const out = { ...rec, fetched_via: via, duplicate_urls: [] }; byKey.set(key, out); records.push(out);
+      const out = { ...rec, fetched_via: via, ...(via === 'browser' ? { device: req.device } : {}), duplicate_urls: [] }; byKey.set(key, out); records.push(out);
       Object.assign(out, await capture(source, via, recovered));
     } else {
-      const out = { ...extractGeneric($, finalUrl, { fields: req.selectors }), fetched_via: via }; records.push(out);
+      const out = { ...extractGeneric($, finalUrl, { fields: req.selectors }), fetched_via: via, ...(via === 'browser' ? { device: req.device } : {}) }; records.push(out);
       Object.assign(out, await capture(source, via, recovered));
     }
   };
@@ -152,7 +159,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // listing (matches include_patterns) yields no listing from the plain HTML.
   const needsRender = ($, finalUrl) => {
     if (req.render === 'always') return true;
-    if (req.render !== 'auto') return false;
+    if (req.render !== 'auto') return false;   // 'never' and 'browser' (the browser already rendered it)
     if (looksClientRendered($)) return true;
     if (req.profile === 'vehicle' && include.length && isDetail(finalUrl)) return !looksLikeListing(extractVehicle($, finalUrl, { selectors: req.selectors }));
     return false;
@@ -178,7 +185,61 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   }
   await queue.addRequests(seeds.slice(0, req.max_pages).map(u => ({ url: u, userData: { depth: 0 } })));
 
-  const crawler = new CapturingCheerioCrawler({
+  // render=browser: the same queue, limits, robots.txt and extraction, fetched by Chromium as the chosen device.
+  const bStats = { rendered: 0, blocked_requests: 0, blocked_websockets: 0, refused_pages: 0 };
+  let userAgent = null;
+  const browserCrawler = async () => {
+    const kit = await loadBrowserKit(policy.browser, req.device);
+    userAgent = kit.userAgent;
+    const guards = new WeakMap();
+    return new kit.PlaywrightCrawler({
+      ...kit.crawlerOptions,
+      requestQueue: queue,
+      maxRequestsPerCrawl: req.max_pages,
+      maxConcurrency: Math.min(req.concurrency, policy.browser.maxConcurrency),
+      maxRequestRetries: 1,
+      requestHandlerTimeoutSecs: policy.browser.navigationTimeoutSecs + 30,
+      respectRobotsTxtFile: policy.respectRobots,
+      ...(policy.proxyUrl ? { proxyConfiguration: new ProxyConfiguration({ proxyUrls: [policy.proxyUrl] }) } : {}),
+      onSkippedRequest: ({ url, reason }) => { if (['filters', 'depth', 'limit', 'enqueueLimit'].includes(reason)) { skippedCounts[reason] = (skippedCounts[reason] || 0) + 1; return; } refused.push({ url, reason: 'skipped_' + reason }); },
+      preNavigationHooks: [async ({ request, page }, gotoOptions) => {
+        await checkUrl(request.url, policy);
+        const guard = new PageGuard(policy); guards.set(page, guard); await guard.attach(page);
+        gotoOptions.waitUntil = 'load';
+      }],
+      async requestHandler({ request, page, response, enqueueLinks }) {
+        const guard = guards.get(page);
+        if (policy.browser.settleMs) await page.waitForLoadState('networkidle', { timeout: policy.browser.settleMs }).catch(() => {});
+        bStats.blocked_requests += guard.blocked.length; bStats.blocked_websockets += guard.websockets;
+        const verdict = await guard.verify(page, response);
+        if (!verdict.ok) { bStats.refused_pages++; refused.push({ url: request.url, reason: verdict.reason }); return; }
+        const finalUrl = page.url();
+        const depth = request.userData.depth ?? 0;
+        if (!onSite(finalUrl)) { refused.push({ url: finalUrl, reason: 'redirected_off_site' }); return; }
+        if (depth > 0 && !wanted(finalUrl)) { refused.push({ url: finalUrl, reason: 'excluded_after_redirect' }); return; }
+        const status = response?.status() ?? null;
+        const type = String(response?.headers()?.['content-type'] || '');
+        if (status >= 400) { failures.push({ url: finalUrl, error: `http_${status}` }); return; }
+        if (type && !/html|xml/i.test(type)) { failures.push({ url: finalUrl, error: 'non_html' }); return; }
+        const html = await page.content();
+        pages++; bStats.rendered++;
+        const $ = load(html);
+        // The rendered DOM that extraction uses is what gets captured (as UTF-8), with the device and user agent.
+        const source = req.capture ? { bytes: Buffer.from(html, 'utf8'), url: finalUrl, requested_url: request.url, fetched_at: new Date(), http_status: status, content_type: 'text/html; charset=utf-8', rendered: true, device: req.device, user_agent: userAgent } : null;
+        if (req.mode === 'crawl' && depth < req.max_depth) {
+          const urls = linksFrom($, finalUrl);
+          if (urls.length) await enqueueLinks({ urls, transformRequestFunction: r => ({ ...r, userData: { depth: depth + 1 } }) });
+        }
+        await emit($, finalUrl, 'browser', source);
+      },
+      async failedRequestHandler({ request, error }) {
+        const reason = error instanceof UrlRefused ? error.reason : String(error?.message || error).split('\n')[0].slice(0, 160);
+        failures.push({ url: request.url, error: reason });
+      },
+    }, config);
+  };
+
+  const crawler = req.render === 'browser' ? await browserCrawler() : new CapturingCheerioCrawler({
     requestQueue: queue,
     maxRequestsPerCrawl: req.max_pages,
     maxConcurrency: req.concurrency,
@@ -249,7 +310,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       failures.push({ url: request.url, error: reason });
     },
   }, config);
-  if (store) crawler.captureLimit = policy.capture.maxBytes;
+  if (store && req.render !== 'browser') crawler.captureLimit = policy.capture.maxBytes;
 
   const timer = setTimeout(() => { stoppedReason = 'time_budget'; crawler.stop('time budget reached'); }, policy.maxSeconds * 1000);
   try { await crawler.run(); } finally { clearTimeout(timer); await queue.drop().catch(() => {}); }
@@ -265,10 +326,13 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     crawl_id: id, profile: req.profile, mode: req.mode,
     firecrawl: { enabled: fc.enabled, render: req.render, pages_rendered: fcStats.rendered, http_failures_recovered: fcStats.fallback_after_http_failure, map_urls_found: fcStats.map_urls, render_budget_skips: fcStats.budget_skips, failures: fcStats.failures.slice(0, 20) },
     stats: { pages_fetched: pages, skipped: refused.length, links_not_followed: skippedCounts, records: records.length, duplicates, failures: failures.length, records_missing_required: missing, seconds: Math.round((Date.now() - started) / 100) / 10, stopped: stoppedReason },
+    ...(req.render === 'browser' ? { browser: { device: req.device, user_agent: userAgent, pages_rendered: bStats.rendered, blocked_requests: bStats.blocked_requests, blocked_websockets: bStats.blocked_websockets, pages_refused: bStats.refused_pages } } : {}),
     ...(store ? { capture: { enabled: true, stored: cap.stored, not_stored: Object.values(cap.notStored).reduce((n, u) => n + u.length, 0) } } : {}),
     records, failures: failures.slice(0, 50), refused: refused.slice(0, 50),
     limitations: [
-      fc.enabled
+      req.render === 'browser'
+        ? `Rendered in Chromium as a ${req.device} device (screen size, user agent and touch emulated; not a physical device). Every request the page made was address-checked; ${bStats.blocked_requests} blocked, WebSockets closed (${bStats.blocked_websockets}), and pages with a non-public hop were refused.`
+        : fc.enabled
         ? `Pages built by JavaScript or blocked for plain HTTP are fetched through Firecrawl (render=${req.render}, at most ${policy.firecrawl.maxRendersPerCrawl} per crawl); each record's fetched_via says how it was fetched.`
         : 'Static HTML only (Firecrawl not configured): data rendered by JavaScript is not seen.',
       'Fixed extraction (JSON-LD, microdata, then selectors). Records listing missing_required fields are candidates for LLM fallback.',
