@@ -2,6 +2,11 @@ name: Verify deployed image
 on:
   workflow_dispatch:
   # After a release publishes the images, check the pinned ones on main.
+  push:
+    branches: [main]
+    paths:
+      - 'deploy/komodo/**'
+      - '.github/workflows/verify-release-image.yml'
   workflow_run:
     workflows: [release]
     types: [completed]
