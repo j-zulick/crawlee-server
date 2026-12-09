@@ -131,6 +131,43 @@ test('guard proxy: a real proxy refuses a private target with 403 and forwards a
   assert.deepEqual(g.blocked.map(b => b.reason), ['port_not_allowed']);
 });
 
+// Regression guard for dependency bumps (proxy-chain 2.x -> 3.x): the proxy must resolve every outgoing connection through
+// vettedLookup, for plain HTTP and for CONNECT tunnels, so an answer that turns private after the host check
+// (DNS rebinding) is never connected to. If a proxy-chain release ignored `dnsLookup`, these fail.
+test('guard proxy: outgoing HTTP and CONNECT connections use the vetted DNS lookup; a rebinding answer is never connected', async t => {
+  const target = http.createServer((q, r) => r.end('ok'));
+  await new Promise(r => target.listen(0, '127.0.0.1', r)); t.after(() => target.close());
+  const port = target.address().port;
+  let rebindCalls = 0;
+  const resolver = (host, opts, cb) => {
+    let address = '127.0.0.1';
+    if (host === 'rebind.test') address = rebindCalls++ === 0 ? '93.184.216.34' : '127.0.0.1';  // public for the check, private at connect
+    const list = [{ address, family: 4 }];
+    return opts && opts.all ? cb(null, list) : cb(null, address, 4);
+  };
+  const g = new GuardProxy({ allowPrivateHosts: new Set(['fixture.test']) }, { resolver });
+  const lookups = []; const vetted = g.vettedLookup.bind(g);
+  g.vettedLookup = (host, ...rest) => { lookups.push(host); return vetted(host, ...rest); };
+  const proxy = new URL(await g.start()); t.after(() => g.close());
+  const get = (target, host) => new Promise((resolve, reject) => {
+    const req = http.request({ host: proxy.hostname, port: proxy.port, path: target, headers: { host } }, res => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+    req.on('error', reject); req.end();
+  });
+  const connect = authority => new Promise(resolve => {
+    const req = http.request({ host: proxy.hostname, port: proxy.port, method: 'CONNECT', path: authority });
+    req.on('connect', (res, socket) => { socket.destroy(); resolve(res.statusCode); });
+    req.on('response', res => { res.resume(); resolve(res.statusCode); });
+    req.on('error', () => resolve('error')); req.end();
+  });
+  assert.equal(await get(`http://fixture.test:${port}/`, `fixture.test:${port}`), 200);
+  assert.equal(await connect(`fixture.test:${port}`), 200);
+  assert.deepEqual(lookups, ['fixture.test', 'fixture.test'], 'both connections resolved through vettedLookup');
+  const rebound = await get('http://rebind.test/', 'rebind.test');
+  assert.notEqual(rebound, 200, 'a host that resolves private at connect time is not fetched');
+  assert.ok(rebindCalls >= 2, 'the connect-time lookup ran after the host check');
+  assert.ok(lookups.includes('rebind.test'));
+});
+
 test('browser: API answers 400 when browser mode is off and /healthz lists the devices when on', async t => {
   const start = async e => { const s = createServer({ env: { CRAWL_TOKEN: 'x'.repeat(32), ...e } }); await new Promise(r => s.listen(0, '127.0.0.1', r)); t.after(() => s.close()); return 'http://127.0.0.1:' + s.address().port; };
   const off = await start({});

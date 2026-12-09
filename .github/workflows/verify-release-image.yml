@@ -1,6 +1,10 @@
 name: Verify deployed image
 on:
   workflow_dispatch:
+  # After a release publishes the images, check the pinned ones on main.
+  workflow_run:
+    workflows: [release]
+    types: [completed]
   pull_request:
     paths:
       - 'deploy/komodo/**'
@@ -9,6 +13,7 @@ permissions:
   contents: read
 jobs:
   fixture-capture:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -19,6 +24,7 @@ jobs:
 
   # The -browser image (2.3.1+): Chromium sized as in compose.browser.yaml, one page rendered as a mobile device.
   browser-capture:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

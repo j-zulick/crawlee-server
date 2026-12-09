@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Test: a regression test proves the browser guard proxy resolves every outgoing HTTP and CONNECT connection through
+  its vetted DNS lookup and never connects to an answer that turns private after the host check (DNS rebinding).
+  It fails if a proxy-chain release stops honouring `dnsLookup`, so dependency bumps such as proxy-chain 3.x are covered.
+- CI: "Verify deployed image" no longer fails on a pull request that pins a version before its release is published;
+  it skips with a notice and runs automatically after the release workflow succeeds (and by hand, as before).
+
 - DEPLOYMENT.md: the Firecrawl section now links to the fork's operating guide for deploying, rebuilding and
   smoke-testing Firecrawl, and keeps only the crawlee-server settings and the `/healthz` check.
 

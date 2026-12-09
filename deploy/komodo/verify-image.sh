@@ -21,6 +21,15 @@ cleanup() {
 trap cleanup EXIT
 export CRAWL_TOKEN
 CRAWL_TOKEN=$(openssl rand -hex 32)
+# A pull request that pins a version before its release is published cannot test that image yet. Say so and stop
+# cleanly instead of failing (the Dec 1 failure emails); the check runs again after the release workflow succeeds.
+if ! docker manifest inspect "$image" >/dev/null 2>&1; then
+  if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+    echo "::notice::$image is not published yet; skipped on this pull request. It is verified after the release."
+    exit 0
+  fi
+  echo "$image is not published" >&2; exit 1
+fi
 docker pull "$image" >/dev/null
 volume=$(docker volume create)
 extra=()
