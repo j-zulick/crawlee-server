@@ -21,6 +21,16 @@ cleanup() {
 trap cleanup EXIT
 export CRAWL_TOKEN
 CRAWL_TOKEN=$(openssl rand -hex 32)
+# A pull request that pins a version before its release is published cannot test that image yet. Only that case
+# ("manifest unknown") is skipped on a pull request; any other registry error (outage, rate limit, auth) still fails.
+# After the release, merging the pin to main runs this check again (push trigger), so the new image is verified.
+if ! inspect_err=$(docker manifest inspect "$image" 2>&1 >/dev/null); then
+  if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && grep -qiE 'manifest unknown|no such manifest' <<<"$inspect_err"; then
+    echo "::notice::$image is not published yet; skipped on this pull request. It is checked again when the pin reaches main after the release (or re-run this check)."
+    exit 0
+  fi
+  echo "cannot inspect $image: $inspect_err" >&2; exit 1
+fi
 docker pull "$image" >/dev/null
 volume=$(docker volume create)
 extra=()
