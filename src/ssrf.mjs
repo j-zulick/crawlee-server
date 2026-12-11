@@ -24,7 +24,7 @@ function embeddedV4(s) {
   if (groups.length !== 8) return null;
   const n = groups.map(g => parseInt(g || '0', 16));
   if (n.slice(0, 5).some(x => x !== 0) || (n[5] !== 0xffff && n[5] !== 0)) return null;
-  if (n[5] === 0 && n[6] === 0 && n[7] <= 1) return null; // :: and ::1 are handled below
+  if (!tail.length && n[5] === 0 && n[6] === 0 && n[7] <= 1) return null; // :: and ::1 (hex only) are handled below
   const b = tail.length ? tail : [n[6] >> 8, n[6] & 255, n[7] >> 8, n[7] & 255];
   return b.join('.');
 }

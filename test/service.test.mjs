@@ -25,6 +25,8 @@ test('ssrf guard refuses private, odd-port and non-http targets', async () => {
   for (const ip of ['127.0.0.1', '10.1.2.3', '169.254.169.254', '192.168.1.1', '::1', '::ffff:10.0.0.1', 'fd00::1', '100.64.0.1']) assert.ok(isPrivateIp(ip), ip);
   // Hex and IPv4-compatible forms (what WHATWG URL produces for [::ffff:127.0.0.1]).
   for (const ip of ['::ffff:7f00:1', '::ffff:a00:1', '::ffff:a9fe:a9fe', '::7f00:1', '0:0:0:0:0:ffff:c0a8:101', '::ffff:127.0.0.1']) assert.ok(isPrivateIp(ip), ip);
+  // Dotted IPv4-compatible form, as Node's resolver writes ::7f00:1 (net.SocketAddress, dns.lookup).
+  for (const ip of ['::127.0.0.1', '::169.254.169.254', '::10.0.0.1', '::0.0.0.0']) assert.ok(isPrivateIp(ip), ip);
   for (const ip of ['::ffff:808:808', '2606:4700::1111']) assert.ok(!isPrivateIp(ip), ip);
   assert.equal(isPrivateIp('93.184.216.34'), false);
   const reason = async (u, pol = {}, res) => { try { await checkUrl(u, pol, res); return 'ok'; } catch (e) { assert.ok(e instanceof UrlRefused); return e.reason; } };
@@ -35,6 +37,7 @@ test('ssrf guard refuses private, odd-port and non-http targets', async () => {
   assert.equal(await reason('https://example.com:8080/'), 'port_not_allowed');
   assert.equal(await reason('https://user:pw@example.com/'), 'credentials_in_url');
   assert.equal(await reason('https://rebind.test/', {}, async () => [{ address: '10.0.0.5' }]), 'private_address');
+  for (const address of ['::127.0.0.1', '::169.254.169.254']) assert.equal(await reason('https://aaaa.test/', {}, async () => [{ address }]), 'private_address', address);
   assert.equal(await reason('https://public.test/', {}, async () => [{ address: '93.184.216.34' }]), 'ok');
 });
 
