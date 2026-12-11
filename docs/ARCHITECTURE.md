@@ -11,14 +11,14 @@ sequenceDiagram
   C->>S: POST /v1/crawl (bearer token)
   S->>S: validate, SSRF-check start URLs
   opt mode=map
-    S->>F: POST /v1/map
+    S->>F: POST /v2/map
     F-->>S: site URLs (same host kept)
   end
   loop each queued page (≤ max_pages, ≤ concurrency)
     S->>S: SSRF check (before fetch and after redirects)
     S->>W: GET (plain HTTP, robots.txt respected unless disabled)
     alt page looks JavaScript-built, a listing page has no listing, or the fetch failed
-      S->>F: POST /v1/scrape (rawHtml)
+      S->>F: POST /v2/scrape (rawHtml)
       F-->>S: rendered HTML + final URL (SSRF-checked, must stay on site)
     end
     S->>S: extract (JSON-LD → microdata → selectors), enqueue same-site links

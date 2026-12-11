@@ -13,8 +13,8 @@ that refuse plain HTTP clients.
 | `FIRECRAWL_CONCURRENCY` | parallel Firecrawl calls, default 2 |
 | `FIRECRAWL_TIMEOUT_MS` | per call, default 45000 |
 
-`GET /healthz` then shows `"firecrawl": true`. The API calls used are `POST /v1/scrape` (`formats: ["rawHtml"]`) and
-`POST /v1/map`; both exist in self-hosted Firecrawl and the hosted API.
+`GET /healthz` then shows `"firecrawl": true`. The API calls used are `POST /v2/scrape` (`formats: ["rawHtml"]`) and
+`POST /v2/map`; both exist in self-hosted Firecrawl and the hosted API. Firecrawl removed `/v1` (it answers `ENDPOINT_REMOVED`), so 2.3.2 or later is needed with a current Firecrawl.
 
 ## Per request
 

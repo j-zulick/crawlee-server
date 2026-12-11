@@ -39,25 +39,27 @@ async function startSite(n = 6) {
   return { server, inv, base };
 }
 
-// Fake Firecrawl: /v1/scrape returns the fully rendered listing for any item URL; /v1/map lists the site.
+// Fake Firecrawl: /v2/scrape returns the fully rendered listing for any item URL; /v2/map lists the site as
+// { url } objects, as Firecrawl v2 does. /v1/* answers ENDPOINT_REMOVED, as the real server has since 2026-12-10.
 async function startFirecrawl(site, { fail = false, finalUrl = null, extraMapLinks = [] } = {}) {
-  const calls = { scrape: [], map: [], unauthorized: 0 };
+  const calls = { scrape: [], map: [], unauthorized: 0, v1: 0 };
   const server = http.createServer(async (req, res) => {
     let body = ''; for await (const c of req) body += c;
     const json = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
     if (req.headers.authorization !== 'Bearer ' + KEY) { calls.unauthorized++; return json(401, { success: false }); }
     const { url } = JSON.parse(body || '{}');
     if (fail) return json(500, { success: false, error: 'boom' });
-    if (req.url === '/v1/scrape') {
+    if (req.url.startsWith('/v1/')) { calls.v1++; return json(404, { success: false, code: 'ENDPOINT_REMOVED', error: req.url + ' is deprecated. Use /v2 instead.' }); }
+    if (req.url === '/v2/scrape') {
       calls.scrape.push(url);
       const m = new URL(url).pathname.match(/\/item\/(\d+)$/);
       const v = m && site.inv[+m[1] - 1];
       if (!v) return json(200, { success: true, data: { rawHtml: '<html><body><p>nothing</p></body></html>', metadata: { url, statusCode: 404 } } });
       return json(200, { success: true, data: { rawHtml: page(v), metadata: { url: finalUrl || url, sourceURL: url, statusCode: 200 } } });
     }
-    if (req.url === '/v1/map') {
+    if (req.url === '/v2/map') {
       calls.map.push(url);
-      return json(200, { success: true, links: [...site.inv.map(v => `${site.base}/spa/item/${v.id}`), `${site.base}/spa/item/1#reviews`, 'https://elsewhere.example/item/9', ...extraMapLinks] });
+      return json(200, { success: true, links: [...site.inv.map(v => ({ url: `${site.base}/spa/item/${v.id}` })), { url: `${site.base}/spa/item/1#reviews` }, { url: 'https://elsewhere.example/item/9' }, ...extraMapLinks] });
     }
     json(404, { success: false });
   });
@@ -183,7 +185,7 @@ test('a rendered page that ends up on a private or off-site address is refused',
   assert.ok(out.refused.some(r => r.reason === 'private_address'), JSON.stringify(out.refused));
 });
 
-test('mode=map seeds the crawl from Firecrawl /v1/map, same site only', async t => {
+test('mode=map seeds the crawl from Firecrawl /v2/map, same site only', async t => {
   const site = await startSite(5); const fc = await startFirecrawl(site);
   t.after(() => { site.server.close(); fc.server.close(); });
   const out = await runCrawl({ start_urls: [site.base + '/spa'], mode: 'map', profile: 'vehicle', include_patterns: [site.base + '/spa/item/*'], exclude_patterns: [site.base + '/spa/item/5'] }, policyWith(fc.base));
@@ -191,6 +193,7 @@ test('mode=map seeds the crawl from Firecrawl /v1/map, same site only', async t 
   assert.equal(out.stats.records, 4, JSON.stringify(out.firecrawl));
   assert.ok(!out.records.some(r => r.listing_url.endsWith('/item/5')));
   assert.ok(out.firecrawl.map_urls_found >= 5);
+  assert.equal(fc.calls.v1, 0, 'no calls to the removed Firecrawl /v1 endpoints');
 });
 
 test('per-crawl render budget is enforced', async t => {

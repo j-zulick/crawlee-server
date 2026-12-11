@@ -62,9 +62,9 @@ flowchart LR
   A[POST /v1/crawl] --> B[Validate + SSRF check]
   B --> C[Crawlee queue<br/>page / crawl / sitemap / map]
   C --> D[Plain HTTP fetch<br/>CheerioCrawler]
-  D -->|looks JavaScript-built,<br/>or no listing found| F[Firecrawl /v1/scrape<br/>rendered HTML]
+  D -->|looks JavaScript-built,<br/>or no listing found| F[Firecrawl /v2/scrape<br/>rendered HTML]
   D -->|blocked / failed| F
-  C -.->|mode=map| M[Firecrawl /v1/map]
+  C -.->|mode=map| M[Firecrawl /v2/map]
   D --> E[Extract: JSON-LD → microdata → selectors]
   F --> E
   E --> R[Records + per-field provenance<br/>+ fetched_via]
