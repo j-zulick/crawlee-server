@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 2.3.2 — Dec 2026
+
+- Security: the address guard also refuses IPv4-mapped and IPv4-compatible IPv6 addresses written in hex or in the
+  dotted form Node's resolver uses (`::ffff:7f00:1`, `::127.0.0.1`) that hide a private or metadata IPv4 address.
+- Fix: Firecrawl rendering and `mode=map` work again. Firecrawl removed its `/v1` endpoints (they answer
+  `ENDPOINT_REMOVED`; seen on the self-hosted server from 2026-12-10), so every Firecrawl render and map call failed
+  and pages fell back to plain HTTP. crawlee-server now calls `POST /v2/scrape` and `POST /v2/map` (same request bodies, plus `maxAge: 0` so renders are never served from Firecrawl v2's cache;
+  `/v2/map` returns links as `{ url }` objects, already accepted). The test Firecrawl now answers `/v1` as removed.
 
 - Test: a regression test proves the browser guard proxy resolves every outgoing HTTP and CONNECT connection through
   its vetted DNS lookup and never connects to an answer that turns private after the host check (DNS rebinding).
