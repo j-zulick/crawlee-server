@@ -197,6 +197,26 @@ test('mode=map seeds the crawl from Firecrawl /v2/map, same site only', async t 
   assert.equal(fc.calls.maxAge, 0, 'renders ask Firecrawl v2 for a fresh page, not its cache');
 });
 
+test('mode=map: a /v2/map timeout or transport error fails the crawl with a discovery message, not a render failure', async t => {
+  const site = await startSite(3); const fc = await startFirecrawl(site);
+  t.after(() => { site.server.close(); fc.server.close(); });
+  for (const [error, outcome] of [[new DOMException('The operation timed out.', 'TimeoutError'), 'map_timeout'], [new TypeError('fetch failed'), 'map_transport_error']]) {
+    // Only /v2/map fails; /v2/scrape still reaches the fake Firecrawl.
+    const firecrawlFetcher = async (url, init) => { if (String(url).endsWith('/v2/map')) throw error; return fetch(url, init); };
+    const out = await runCrawl({ start_urls: [site.base + '/spa'], mode: 'map', profile: 'vehicle', include_patterns: [site.base + '/spa/item/*'] }, policyWith(fc.base), { firecrawlFetcher });
+    assert.deepEqual(out.firecrawl.failures.filter(f => f.outcome.startsWith('map_')), [{ url: site.base + '/spa', outcome }], JSON.stringify(out.firecrawl));
+    assert.equal(out.firecrawl.map_urls_found, 0);
+    // Map mode falls back to the start URL as its only seed and does not follow its links, so nothing is found;
+    // that is reported as a failed crawl with a discovery message, not as no_records or a render failure.
+    assert.equal(out.stats.pages_fetched, 1);
+    assert.equal(out.stats.records, 0);
+    assert.equal(out.status, 'failed');
+    assert.ok(out.limitations.some(l => l === `Firecrawl /v2/map failed for 1 start URL(s) (${outcome}); those sites' URLs were not discovered, so only the start URL(s) were crawled, without following links.`), JSON.stringify(out.limitations));
+    assert.ok(!out.limitations.some(l => l.includes('were not rendered')), JSON.stringify(out.limitations));
+    assert.ok(!JSON.stringify(out).includes(KEY));
+  }
+});
+
 test('per-crawl render budget is enforced', async t => {
   const site = await startSite(6); const fc = await startFirecrawl(site);
   t.after(() => { site.server.close(); fc.server.close(); });

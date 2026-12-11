@@ -328,8 +328,11 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const names = { too_large: `exceeded CRAWL_CAPTURE_MAX_BYTES (${policy.capture.maxBytes} bytes)`, total_cap: `would exceed CRAWL_CAPTURE_MAX_TOTAL_BYTES (${policy.capture.maxTotalBytes} bytes)` };
   for (const [reason, urls] of Object.entries(cap.notStored)) if (names[reason]) capNote.push(`${urls.length} page(s) ${names[reason]} and were not stored: ${urls.slice(0, 5).join(', ')}${urls.length > 5 ? ', …' : ''}.`);
   const missing = records.filter(r => r.missing_required?.length).length;
+  // mode=map: a failed /v2/map is a discovery failure, not a page that failed to render.
+  const mapFails = fcStats.failures.filter(f => f.outcome.startsWith('map_'));
+  const renderFails = fcStats.failures.filter(f => !f.outcome.startsWith('map_'));
   return {
-    status: records.length ? (failures.length || cap.problem ? 'partial' : 'ok') : (failures.length || refused.length ? 'failed' : 'no_records'),
+    status: records.length ? (failures.length || cap.problem || mapFails.length ? 'partial' : 'ok') : (failures.length || refused.length || mapFails.length ? 'failed' : 'no_records'),
     crawl_id: id, profile: req.profile, mode: req.mode,
     firecrawl: { enabled: fc.enabled, render: req.render, pages_rendered: fcStats.rendered, http_failures_recovered: fcStats.fallback_after_http_failure, map_urls_found: fcStats.map_urls, render_budget_skips: fcStats.budget_skips, failures: fcStats.failures.slice(0, 20) },
     stats: { pages_fetched: pages, skipped: refused.length, links_not_followed: skippedCounts, records: records.length, duplicates, failures: failures.length, records_missing_required: missing, seconds: Math.round((Date.now() - started) / 100) / 10, stopped: stoppedReason },
@@ -343,7 +346,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         ? `Pages built by JavaScript or blocked for plain HTTP are fetched through Firecrawl (render=${req.render}, at most ${policy.firecrawl.maxRendersPerCrawl} per crawl); each record's fetched_via says how it was fetched.`
         : 'Static HTML only (Firecrawl not configured): data rendered by JavaScript is not seen.',
       'Fixed extraction (JSON-LD, microdata, then selectors). Records listing missing_required fields are candidates for LLM fallback.',
-      ...(fcStats.failures.length ? [`Firecrawl failed for ${fcStats.failures.length} page(s) (${[...new Set(fcStats.failures.map(f => f.outcome))].join(', ')}); those pages were not rendered, so JavaScript-built data on them is missing.`] : []),
+      ...(mapFails.length ? [`Firecrawl /v2/map failed for ${mapFails.length} start URL(s) (${[...new Set(mapFails.map(f => f.outcome))].join(', ')}); those sites' URLs were not discovered${fcStats.map_urls ? '' : ', so only the start URL(s) were crawled, without following links'}.`] : []),
+      ...(renderFails.length ? [`Firecrawl failed for ${renderFails.length} page(s) (${[...new Set(renderFails.map(f => f.outcome))].join(', ')}); those pages were not rendered, so JavaScript-built data on them is missing.`] : []),
       ...capNote,
       policy.respectRobots ? 'robots.txt is respected; disallowed pages are listed under refused (skipped_robotsTxt).' : 'robots.txt checking is OFF.',
     ],
