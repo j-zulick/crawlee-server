@@ -51,7 +51,7 @@ async function startFirecrawl(site, { fail = false, finalUrl = null, extraMapLin
     if (fail) return json(500, { success: false, error: 'boom' });
     if (req.url.startsWith('/v1/')) { calls.v1++; return json(404, { success: false, code: 'ENDPOINT_REMOVED', error: req.url + ' is deprecated. Use /v2 instead.' }); }
     if (req.url === '/v2/scrape') {
-      calls.scrape.push(url);
+      calls.scrape.push(url); calls.maxAge = JSON.parse(body).maxAge;
       const m = new URL(url).pathname.match(/\/item\/(\d+)$/);
       const v = m && site.inv[+m[1] - 1];
       if (!v) return json(200, { success: true, data: { rawHtml: '<html><body><p>nothing</p></body></html>', metadata: { url, statusCode: 404 } } });
@@ -194,6 +194,7 @@ test('mode=map seeds the crawl from Firecrawl /v2/map, same site only', async t 
   assert.ok(!out.records.some(r => r.listing_url.endsWith('/item/5')));
   assert.ok(out.firecrawl.map_urls_found >= 5);
   assert.equal(fc.calls.v1, 0, 'no calls to the removed Firecrawl /v1 endpoints');
+  assert.equal(fc.calls.maxAge, 0, 'renders ask Firecrawl v2 for a fresh page, not its cache');
 });
 
 test('per-crawl render budget is enforced', async t => {

@@ -2,7 +2,7 @@
 //   scrapeHtml(url): the page as rendered by Firecrawl's browser (POST /v2/scrape, formats: rawHtml), for pages
 //                    whose data is filled in by JavaScript or whose plain HTTP fetch was blocked.
 //   map(url):        the site's URLs (POST /v2/map), to seed a crawl when there is no sitemap.
-// Firecrawl removed its /v1 endpoints (ENDPOINT_REMOVED since 2026-12-10); /v2 takes the same request bodies here.
+// Firecrawl removed its /v1 endpoints (ENDPOINT_REMOVED since 2026-12-10); /v2 takes the same request bodies, plus maxAge: 0 on scrape (v2 caches by default).
 // Crawlee stays in charge of the queue, limits, robots.txt, SSRF checks and extraction; Firecrawl only fetches.
 // Off unless FIRECRAWL_URL is set. The API key is read from FIRECRAWL_API_KEY_FILE (or FIRECRAWL_API_KEY) and is
 // never returned, logged or included in errors.
@@ -56,7 +56,7 @@ export class Firecrawl {
     if (!this.enabled) return { ok: false, outcome: 'not_configured' };
     return this.#slot(async () => {
       try {
-        const r = await this.#post('/v2/scrape', { url, formats: ['rawHtml'], onlyMainContent: false, timeout: this.policy.timeoutMs - 2000 }, signal);
+        const r = await this.#post('/v2/scrape', { url, formats: ['rawHtml'], onlyMainContent: false, maxAge: 0, timeout: this.policy.timeoutMs - 2000 }, signal);
         if (!r.ok) return r;
         const data = r.body?.data || {};
         const html = typeof data.rawHtml === 'string' ? data.rawHtml : typeof data.html === 'string' ? data.html : '';
