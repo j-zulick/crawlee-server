@@ -1,15 +1,29 @@
 {
   "name": "crawlee-server",
-  "version": "2.3.1",
+  "version": "2.3.2",
   "description": "Self-hosted crawling API: Crawlee for fast bounded crawls, optional Chromium browser mode with device views, structured records with per-field provenance, SSRF-safe.",
   "license": "MIT",
   "type": "module",
   "private": true,
   "main": "src/server.mjs",
-  "repository": { "type": "git", "url": "git+https://github.com/j-zulick/crawlee-server.git" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/j-zulick/crawlee-server.git"
+  },
   "homepage": "https://github.com/j-zulick/crawlee-server#readme",
-  "keywords": ["crawlee", "web-crawler", "web-scraping", "structured-data", "schema-org", "self-hosted", "playwright", "mobile-emulation"],
-  "engines": { "node": ">=22" },
+  "keywords": [
+    "crawlee",
+    "web-crawler",
+    "web-scraping",
+    "structured-data",
+    "schema-org",
+    "self-hosted",
+    "playwright",
+    "mobile-emulation"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "node src/server.mjs",
     "test": "node --test test/*.test.mjs",
