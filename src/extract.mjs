@@ -62,7 +62,8 @@ export function parseYear(v) {
 export function parseStatus(v) {
   const s = String(v ?? '').toLowerCase();
   if (!s) return null;
-  if (/sold|outofstock|out of stock|discontinued|soldout|pending sale/.test(s)) return 'sold';
+  // Negated phrases first: /available/ below would otherwise match inside "unavailable".
+  if (/sold|outofstock|out of stock|discontinued|soldout|pending sale|unavailable|not available|no longer available/.test(s)) return 'sold';
   if (/instock|in stock|available|for sale|onlineonly|limitedavailability|preorder/.test(s)) return 'available';
   return null;
 }
