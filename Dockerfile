@@ -11,6 +11,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY src ./src
 COPY test ./test
+# examples/ is needed by test/example-client.test.mjs; it stays in this stage and is not shipped.
+COPY examples ./examples
 # The full test suite runs inside the build (offline fixtures only): an image that fails it is never produced.
 # The browser crawl tests skip here (no Chromium in this stage); the browser target runs them.
 RUN node --test test/*.test.mjs
