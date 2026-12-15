@@ -27,7 +27,8 @@ that refuse plain HTTP clients.
 `mode: "map"` asks Firecrawl for the site's URLs and crawls those that match `include_patterns` and not
 `exclude_patterns`. Use it for sites without a sitemap. If `/v2/map` fails for a start URL, that site's URLs
 are not discovered and a limitation names the map outcome; `status` is `failed`, or `partial` if records were still found.
-If no map call succeeds, only the start URLs are crawled, without following links.
+If another map call returns URLs that pass the filters, the site whose map failed is skipped entirely.
+If no mapped URLs pass the filters, only the start URLs are crawled, without following links.
 
 ## Reading the result
 
