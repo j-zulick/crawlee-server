@@ -163,17 +163,16 @@ export async function loadBrowserKit(policy, device, proxyServer) {
     PlaywrightCrawler: crawlee.PlaywrightCrawler,
     userAgent: context.userAgent,
     crawlerOptions: {
-      launchContext: {
-        launcher: playwright.chromium,
-        useIncognitoPages: true,           // one fresh context per page, created with the device options below
-        // All traffic through the guard proxy; "<-loopback>" removes Chromium's built-in bypass for localhost/127.0.0.1.
-        launchOptions: { headless: true, args: [...CHROMIUM_ARGS], proxy: { server: proxyServer, bypass: '<-loopback>' }, ...(policy.executablePath ? { executablePath: policy.executablePath } : {}) },
-      },
-      browserPoolOptions: {
+      browserPool: crawlee.playwrightBrowserPool({
+        launchContext: {
+          launcher: playwright.chromium,
+          useIncognitoPages: true,           // one fresh context per page, created with the device options below
+          // All traffic through the guard proxy; "<-loopback>" removes Chromium's built-in bypass for localhost/127.0.0.1.
+          launchOptions: { headless: true, args: [...CHROMIUM_ARGS], proxy: { server: proxyServer, bypass: '<-loopback>' }, ...(policy.executablePath ? { executablePath: policy.executablePath } : {}) },
+        },
         useFingerprints: false,            // the device descriptor decides the user agent and screen, nothing random
         prePageCreateHooks: [(_id, _controller, pageOptions) => { if (pageOptions) Object.assign(pageOptions, context); }],
-      },
-      headless: true,
+      }),
       navigationTimeoutSecs: policy.navigationTimeoutSecs,
     },
   };
