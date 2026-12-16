@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.4.0 — Dec 2026
+
+- Crawlee 4.0.0 (replaces 3.18.2): `@crawlee/cheerio`, `@crawlee/core`, `@crawlee/playwright` 4.0.0, plus
+  `@crawlee/http-client` and `@crawlee/impit-client`. Code moved to the 4.0 API: the browser pool is built with
+  `playwrightBrowserPool()` (same guard proxy, incognito pages and device options), and page captures read the raw
+  response from the HTTP client instead of a CheerioCrawler subclass. Node 22.15.0 or later is now required
+  (`engines.node`). Tests: 88 pass on Node, 92/92 in the browser image. Supersedes Dependabot #41.
+- Fix (#36): when `mode=map` filters leave no mapped URLs, the report now says the crawl fell back to the start URLs,
+  and docs/FIRECRAWL.md explains that a site whose map failed is skipped when another map call returns URLs.
+- Docs and Komodo examples pinned to 2.4.0 (2.4.0-browser for browser mode); README Integrations adds PageVet, which
+  reads JavaScript-built pages through crawlee-server or Firecrawl (`--via`).
+
 ## 2.3.2 — Dec 2026
 
 - Security: the address guard also refuses IPv4-mapped and IPv4-compatible IPv6 addresses written in hex or in the
