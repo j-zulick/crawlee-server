@@ -1,10 +1,11 @@
 // One bounded crawl = one fresh in-memory Crawlee storage. No disk state, no shared queue.
-import { Configuration, RequestQueue, ProxyConfiguration, log, LogLevel } from '@crawlee/cheerio';
+import { CheerioCrawler, Configuration, MemoryStorageBackend, ProxyConfiguration, log, LogLevel } from '@crawlee/cheerio';
+import { ImpitHttpClient } from '@crawlee/impit-client';
 import { randomUUID } from 'node:crypto';
 import { checkUrl, UrlRefused } from './ssrf.mjs';
 import { load } from 'cheerio';
 import { extractVehicle, extractGeneric, looksLikeListing } from './extract.mjs';
-import { capturePolicy, storeFor, CapturingCheerioCrawler } from './capture.mjs';
+import { capturePolicy, storeFor, captureResponse } from './capture.mjs';
 import { Firecrawl, firecrawlPolicy, looksClientRendered } from './firecrawl.mjs';
 import { browserPolicy, loadBrowserKit, PageGuard, GuardProxy, DEVICE_NAMES } from './browser.mjs';
 
@@ -87,6 +88,31 @@ async function sitemapUrls(startUrl, policy, cap, fetcher = fetch) {
 
 const globToRe = g => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/?#]*').replace(/\u0000/g, '.*') + '$');
 
+// Crawlee 4 follows up to ten redirects by default. Follow GETs one hop at a time
+// so the server's three-hop limit applies before a fourth target is contacted.
+function crawlHttpClient(policy) {
+  const client = new ImpitHttpClient();
+  return {
+    async sendRequest(request, options) {
+      if (request.redirect !== 'follow' || request.method !== 'GET') return client.sendRequest(request, options);
+      const headers = new Headers(request.headers);
+      let url = new URL(request.url);
+      for (let hops = 0; ; hops++) {
+        const response = await client.sendRequest(new Request(url, { headers, redirect: 'manual' }), options);
+        const location = response.headers.get('location');
+        if (!location || ![301, 302, 303, 307, 308].includes(response.status)) return response;
+        await response.body?.cancel();
+        if (hops >= 3) throw new Error('Redirected 3 times. Aborting.');
+        const next = await checkUrl(new URL(location, url).href, policy);
+        if (next.origin !== url.origin) {
+          for (const name of ['authorization', 'proxy-authorization', 'cookie']) headers.delete(name);
+        }
+        url = next;
+      }
+    },
+  };
+}
+
 export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fetcher = fetch, firecrawlFetcher = fetch, clientId = null } = {}) {
   const req = validateRequest(reqBody, policy);
   const started = Date.now();
@@ -165,8 +191,15 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     return false;
   };
 
-  const config = new Configuration({ persistStorage: false, purgeOnStart: true, availableMemoryRatio: 0.5 });
-  const queue = await RequestQueue.open(id, { config });
+  const configuration = new Configuration({ persistStorage: false, purgeOnStart: true, availableMemoryRatio: 0.5 });
+  const storage = { configuration, storageBackend: new MemoryStorageBackend() };
+  const onSkippedRequest = ({ request, reason }) => {
+    if (['filters', 'depth', 'limit', 'enqueueLimit'].includes(reason)) {
+      skippedCounts[reason] = (skippedCounts[reason] || 0) + 1;
+    } else {
+      refused.push({ url: request.url, reason: 'skipped_' + reason });
+    }
+  };
   let seeds = req.start_urls;
   let mapFellBackToStarts = false;
   if (req.mode === 'sitemap') {
@@ -187,7 +220,6 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       mapFellBackToStarts = true;
     }
   }
-  await queue.addRequests(seeds.slice(0, req.max_pages).map(u => ({ url: u, userData: { depth: 0 } })));
 
   // render=browser: the same queue, limits, robots.txt and extraction, fetched by Chromium as the chosen device.
   const bStats = { rendered: 0, blocked_requests: 0, blocked_websockets: 0, refused_pages: 0 };
@@ -199,21 +231,21 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     const guards = new WeakMap();
     return new kit.PlaywrightCrawler({
       ...kit.crawlerOptions,
-      requestQueue: queue,
+      ...storage,
       maxRequestsPerCrawl: req.max_pages,
       maxConcurrency: Math.min(req.concurrency, policy.browser.maxConcurrency),
       maxRequestRetries: 1,
       requestHandlerTimeoutSecs: policy.browser.navigationTimeoutSecs + 30,
       respectRobotsTxtFile: policy.respectRobots,
       // No proxyConfiguration here: Crawlee would replace the guard proxy. CRAWL_PROXY_URL is chained behind it instead.
-      onSkippedRequest: ({ url, reason }) => { if (['filters', 'depth', 'limit', 'enqueueLimit'].includes(reason)) { skippedCounts[reason] = (skippedCounts[reason] || 0) + 1; return; } refused.push({ url, reason: 'skipped_' + reason }); },
-      preNavigationHooks: [async ({ request, page }, gotoOptions) => {
+      onSkippedRequest,
+      preNavigationHooks: [async ({ request, page, gotoOptions }) => {
         await checkUrl(request.url, policy);
         request.userData.guardFrom = Date.now();
         const guard = new PageGuard(policy); guards.set(page, guard); await guard.attach(page);
         gotoOptions.waitUntil = 'load';
       }],
-      async requestHandler({ request, page, response, enqueueLinks }) {
+      async requestHandler({ request, page, response, addRequests }) {
         const guard = guards.get(page);
         if (policy.browser.settleMs) await page.waitForLoadState('networkidle', { timeout: policy.browser.settleMs }).catch(() => {});
         bStats.blocked_requests += guard.blocked.length; bStats.blocked_websockets += guard.websockets;
@@ -234,11 +266,11 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         const source = req.capture ? { bytes: Buffer.from(html, 'utf8'), url: finalUrl, requested_url: request.url, fetched_at: new Date(), http_status: status, content_type: 'text/html; charset=utf-8', rendered: true, device: req.device, user_agent: userAgent } : null;
         if (req.mode === 'crawl' && depth < req.max_depth) {
           const urls = linksFrom($, finalUrl);
-          if (urls.length) await enqueueLinks({ urls, transformRequestFunction: r => ({ ...r, userData: { depth: depth + 1 } }) });
+          if (urls.length) await addRequests(urls, { userData: { depth: depth + 1 } });
         }
         await emit($, finalUrl, 'browser', source);
       },
-      async failedRequestHandler({ request, error }) {
+      async failedRequestHandler({ request }, error) {
         if (error instanceof UrlRefused) { failures.push({ url: request.url, error: error.reason }); return; }
         // The guard proxy refused a connection while this page loaded (a redirect to a private address, for example).
         const since = request.userData.guardFrom ?? 0;
@@ -247,43 +279,43 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         }
         failures.push({ url: request.url, error: String(error?.message || error).split('\n')[0].slice(0, 160) });
       },
-    }, config);
+    });
   };
 
-  const crawler = req.render === 'browser' ? await browserCrawler() : new CapturingCheerioCrawler({
-    requestQueue: queue,
+  const crawler = req.render === 'browser' ? await browserCrawler() : new CheerioCrawler({
+    ...storage,
     maxRequestsPerCrawl: req.max_pages,
     maxConcurrency: req.concurrency,
     maxRequestRetries: 1,
     requestHandlerTimeoutSecs: 30,
     navigationTimeoutSecs: 20,
+    httpClient: crawlHttpClient(policy),
     respectRobotsTxtFile: policy.respectRobots,
     ...(policy.proxyUrl ? { proxyConfiguration: new ProxyConfiguration({ proxyUrls: [policy.proxyUrl] }) } : {}),
-    onSkippedRequest: ({ url, reason }) => { if (['filters', 'depth', 'limit', 'enqueueLimit'].includes(reason)) { skippedCounts[reason] = (skippedCounts[reason] || 0) + 1; return; } refused.push({ url, reason: 'skipped_' + reason }); },
+    onSkippedRequest,
     additionalMimeTypes: ['application/xhtml+xml'],
-    preNavigationHooks: [async ({ request }, gotOptions) => {
+    preNavigationHooks: [async ({ request }) => {
       await checkUrl(request.url, policy);
-      gotOptions.headers = { ...gotOptions.headers, 'user-agent': policy.userAgent };
-      gotOptions.followRedirect = true; gotOptions.maxRedirects = 3;
+      request.headers['user-agent'] = policy.userAgent;
     }],
-    async requestHandler({ request, $, response, enqueueLinks }) {
+    postNavigationHooks: store ? [captureResponse(policy.capture.maxBytes)] : [],
+    async requestHandler({ request, $, response, contentType, raw, enqueueLinks, addRequests }) {
       const finalUrl = request.loadedUrl || request.url;
       if (finalUrl !== request.url) await checkUrl(finalUrl, policy);
       const depth = request.userData.depth ?? 0;
       if (!onSite(finalUrl)) { refused.push({ url: finalUrl, reason: 'redirected_off_site' }); return; }
       if (depth > 0 && !wanted(finalUrl)) { refused.push({ url: finalUrl, reason: 'excluded_after_redirect' }); return; }
-      // Non-HTML bodies (JSON, plain text, ...) reach the handler without a Cheerio $; report them cleanly.
-      if (typeof $ !== 'function') {
-        const status = response?.statusCode;
+      // Crawlee 4 also creates a Cheerio $ for JSON. Only extract HTML and XML.
+      if (!['text/html', 'application/xhtml+xml', 'text/xml', 'application/xml'].includes(contentType.type)) {
+        const status = response?.status;
         failures.push({ url: finalUrl, error: status >= 400 ? `http_${status}` : 'non_html' });
         return;
       }
       pages++;
       let page$ = $, pageUrl = finalUrl, via = 'http', source = null;
-      const raw = crawler.raw.get(request);
       if (req.capture && raw) {
         if (raw.over) (cap.notStored.too_large ??= []).push(finalUrl);
-        else source = { bytes: Buffer.concat(raw.chunks), url: finalUrl, requested_url: request.url, fetched_at: raw.finishedAt || new Date(), http_status: response.statusCode, content_type: String(response.headers?.['content-type'] || '') || null, rendered: false };
+        else source = { bytes: Buffer.concat(raw.chunks), url: finalUrl, requested_url: request.url, fetched_at: raw.finishedAt || new Date(), http_status: response.status, content_type: response.headers.get('content-type') || null, rendered: false };
       }
       if (needsRender($, finalUrl)) {
         const r = await render(finalUrl);
@@ -297,12 +329,12 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
           });
         } else {
           const urls = linksFrom(page$, pageUrl);
-          if (urls.length) await enqueueLinks({ urls, transformRequestFunction: r => ({ ...r, userData: { depth: depth + 1 } }) });
+          if (urls.length) await addRequests(urls, { userData: { depth: depth + 1 } });
         }
       }
       await emit(page$, pageUrl, via, source);
     },
-    async failedRequestHandler({ request, error }) {
+    async failedRequestHandler({ request }, error) {
       const reason = error instanceof UrlRefused ? error.reason : String(error?.message || error).slice(0, 160);
       // Plain HTTP failed (blocked, 403, timeout): try the same URL through Firecrawl before giving up.
       if (!(error instanceof UrlRefused) && req.render !== 'never') {
@@ -320,11 +352,22 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       }
       failures.push({ url: request.url, error: reason });
     },
-  }, config);
-  if (store && req.render !== 'browser') crawler.captureLimit = policy.capture.maxBytes;
+  });
 
+  // Open the queue inside the crawler's isolated storage and event configuration.
+  const queue = await crawler.getRequestManager();
+  await queue.addRequests(seeds.slice(0, req.max_pages).map(u => ({ url: u, userData: { depth: 0 } })));
   const timer = setTimeout(() => { stoppedReason = 'time_budget'; crawler.stop('time budget reached'); }, policy.maxSeconds * 1000);
-  try { await crawler.run(); } finally { clearTimeout(timer); await queue.drop().catch(() => {}); if (guardProxy) { bStats.blocked_connections = guardProxy.blocked.length; await guardProxy.close(); } }
+  try { await crawler.run(); } finally {
+    clearTimeout(timer);
+    await crawler.destroy();
+    await queue.drop().catch(() => {});
+    if (guardProxy) {
+      await crawler.browserPool.destroy();
+      bStats.blocked_connections = guardProxy.blocked.length;
+      await guardProxy.close();
+    }
+  }
   if (!stoppedReason && pages >= req.max_pages) stoppedReason = 'max_pages';
 
   const capNote = [];

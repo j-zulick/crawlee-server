@@ -9,9 +9,8 @@
 // they stay in this directory and are never logged, returned in responses or put in the repo.
 import { randomBytes, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { open, rename, rm, readdir, readFile, stat, access, constants } from 'node:fs/promises';
-import { Transform } from 'node:stream';
 import { join } from 'node:path';
-import { CheerioCrawler } from '@crawlee/cheerio';
+import { ResponseWithUrl } from '@crawlee/http-client';
 
 const ID_RE = /^[0-9a-f]{48}$/;
 export const isCaptureId = id => typeof id === 'string' && ID_RE.test(id);
@@ -153,23 +152,19 @@ const stores = new Map();
 export const storeFor = cfg => { const k = JSON.stringify(cfg); if (!stores.has(k)) stores.set(k, new CaptureStore(cfg)); return stores.get(k); };
 
 // CheerioCrawler decodes the body to text before the request handler sees it, which loses invalid UTF-8, BOMs and
-// other charsets. This subclass copies the bytes as they arrive (after content-decoding, before charset decoding),
-// up to a limit, and records when the response finished. Only used when a crawl asks for captures.
-export class CapturingCheerioCrawler extends CheerioCrawler {
-  raw = new WeakMap();   // request -> { chunks, size, over, finishedAt }
-  captureLimit = 0;
-  _encodeResponse(request, response, encoding) {
-    if (!this.captureLimit) return super._encodeResponse(request, response, encoding);
-    const entry = { chunks: [], size: 0, over: false, finishedAt: null };
-    const limit = this.captureLimit;
-    const tap = new Transform({
-      transform(chunk, _enc, cb) { entry.size += chunk.length; if (entry.size > limit) { entry.over = true; entry.chunks = []; } else if (!entry.over) entry.chunks.push(chunk); cb(null, chunk); },
-      flush(cb) { entry.finishedAt = new Date(); cb(); },
-    });
-    response.on('error', e => tap.destroy(e));
-    response.pipe(tap);
-    for (const k of ['statusCode', 'statusMessage', 'headers', 'url', 'redirectUrls']) tap[k] = response[k];
-    this.raw.set(request, entry);
-    return super._encodeResponse(request, tap, encoding);
-  }
+// other charsets. Tap the decoded HTTP stream before Crawlee applies charset decoding.
+export function captureResponse(limit) {
+  return ({ response }) => {
+    const raw = { chunks: [], size: 0, over: false, finishedAt: null };
+    const body = response.body?.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        raw.size += chunk.byteLength;
+        if (raw.size > limit) { raw.over = true; raw.chunks = []; }
+        else raw.chunks.push(chunk);
+        controller.enqueue(chunk);
+      },
+      flush() { raw.finishedAt = new Date(); },
+    }));
+    return { response: new ResponseWithUrl(body, response), raw };
+  };
 }
