@@ -168,6 +168,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const config = new Configuration({ persistStorage: false, purgeOnStart: true, availableMemoryRatio: 0.5 });
   const queue = await RequestQueue.open(id, { config });
   let seeds = req.start_urls;
+  let mapFellBackToStarts = false;
   if (req.mode === 'sitemap') {
     const fromMap = [];
     for (const s of req.start_urls) fromMap.push(...await sitemapUrls(s, policy, req.max_pages, fetcher).catch(e => { failures.push({ url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' }); return []; }));
@@ -181,7 +182,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     }
     fcStats.map_urls = found.length;
     seeds = [...new Set(found)].filter(u => wanted(u) && isDetail(u));
-    if (!seeds.length) seeds = req.start_urls;
+    if (!seeds.length) {
+      seeds = req.start_urls;
+      mapFellBackToStarts = true;
+    }
   }
   await queue.addRequests(seeds.slice(0, req.max_pages).map(u => ({ url: u, userData: { depth: 0 } })));
 
@@ -346,7 +350,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         ? `Pages built by JavaScript or blocked for plain HTTP are fetched through Firecrawl (render=${req.render}, at most ${policy.firecrawl.maxRendersPerCrawl} per crawl); each record's fetched_via says how it was fetched.`
         : 'Static HTML only (Firecrawl not configured): data rendered by JavaScript is not seen.',
       'Fixed extraction (JSON-LD, microdata, then selectors). Records listing missing_required fields are candidates for LLM fallback.',
-      ...(mapFails.length ? [`Firecrawl /v2/map failed for ${mapFails.length} start URL(s) (${[...new Set(mapFails.map(f => f.outcome))].join(', ')}); those sites' URLs were not discovered${fcStats.map_urls ? '' : ', so only the start URL(s) were crawled, without following links'}.`] : []),
+      ...(mapFails.length ? [`Firecrawl /v2/map failed for ${mapFails.length} start URL(s) (${[...new Set(mapFails.map(f => f.outcome))].join(', ')}); those sites' URLs were not discovered${mapFellBackToStarts ? ', so only the start URL(s) were crawled, without following links' : ''}.`] : []),
       ...(renderFails.length ? [`Firecrawl failed for ${renderFails.length} page(s) (${[...new Set(renderFails.map(f => f.outcome))].join(', ')}); those pages were not rendered, so JavaScript-built data on them is missing.`] : []),
       ...capNote,
       policy.respectRobots ? 'robots.txt is respected; disallowed pages are listed under refused (skipped_robotsTxt).' : 'robots.txt checking is OFF.',

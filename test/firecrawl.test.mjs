@@ -217,6 +217,24 @@ test('mode=map: a /v2/map timeout or transport error fails the crawl with a disc
   }
 });
 
+test('mode=map: after a map failure, fallback wording depends on whether any mapped links pass include_patterns', async t => {
+  const site = await startSite(3); const fc = await startFirecrawl(site);
+  t.after(() => { site.server.close(); fc.server.close(); });
+  const start_urls = [site.base + '/static', site.base + '/spa'];
+  const firecrawlFetcher = async (url, init) => {
+    if (String(url).endsWith('/v2/map') && JSON.parse(init.body).url === start_urls[0]) throw new TypeError('fetch failed');
+    return fetch(url, init);
+  };
+  const message = "Firecrawl /v2/map failed for 1 start URL(s) (map_transport_error); those sites' URLs were not discovered";
+  for (const [pattern, fallback] of [['/static/item/*', true], ['/spa/item/*', false]]) {
+    const out = await runCrawl({ start_urls, mode: 'map', profile: 'vehicle', include_patterns: [site.base + pattern] }, policyWith(fc.base), { firecrawlFetcher });
+    assert.ok(out.firecrawl.map_urls_found > 0);
+    assert.equal(out.stats.pages_fetched, fallback ? 2 : 3);
+    assert.equal(out.limitations.find(l => l.startsWith('Firecrawl /v2/map failed')),
+      fallback ? message + ', so only the start URL(s) were crawled, without following links.' : message + '.');
+  }
+});
+
 test('per-crawl render budget is enforced', async t => {
   const site = await startSite(6); const fc = await startFirecrawl(site);
   t.after(() => { site.server.close(); fc.server.close(); });
