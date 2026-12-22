@@ -40,5 +40,8 @@
     "playwright": "1.66.0",
     "proxy-chain": "3.0.4",
     "zod": "4.6.7"
+  },
+  "overrides": {
+    "parse5": "8.1.1"
   }
 }
