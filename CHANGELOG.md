@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Dependencies: Crawlee 4.0.1 (`@crawlee/cheerio`, `@crawlee/core`, `@crawlee/http-client`, `@crawlee/impit-client`,
+  `@crawlee/playwright`), Playwright 1.66.0 and proxy-chain 3.0.4. Supersedes Dependabot #49, #50 and #51.
+
 ## 2.4.0 — Dec 2026
 
 - Crawlee 4.0.0 (replaces 3.18.2): `@crawlee/cheerio`, `@crawlee/core`, `@crawlee/playwright` 4.0.0, plus
