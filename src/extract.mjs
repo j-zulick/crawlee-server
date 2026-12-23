@@ -63,7 +63,7 @@ export function parseStatus(v) {
   const s = String(v ?? '').toLowerCase().replace(/\s+/g, ' ');
   if (!s) return null;
   // Negated phrases first: /available/ below would otherwise match inside "unavailable".
-  if (/sold|outofstock|out of stock|discontinued|soldout|pending sale|sale pending|off the market|unavailable|\b(?:not(?: currently)?|no longer) (?:available|in stock|for sale)/.test(s)) return 'sold';
+  if (/sold|outofstock|out of stock|discontinued|soldout|pending sale|sale pending|off the market|unavailable|(?:not(?: currently)?|no longer) (?:available|in stock|for sale)/.test(s)) return 'sold';
   if (/instock|in stock|available|for sale|onlineonly|limitedavailability|preorder/.test(s)) return 'available';
   return null;
 }

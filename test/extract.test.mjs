@@ -30,6 +30,6 @@ test('parseStatus: schema.org values, plain text, negations and unknowns', () =>
 });
 
 test('parseStatus: more wordings for a vehicle that is gone (#37)', () => {
-  for (const text of ['Not currently available', 'Not in stock', 'No longer in stock', 'Not currently in stock', 'Not for sale', 'No longer for sale', 'Sale pending', 'Off the market', 'Out  of\n stock', 'Not\u00a0available']) assert.equal(parseStatus(text), 'sold', text);
+  for (const text of ['Not currently available', 'Not in stock', 'No longer in stock', 'Not currently in stock', 'Not for sale', 'No longer for sale', 'Sale pending', 'Off the market', 'Out  of\n stock', 'Not\u00a0available', 'StatusNot available', 'AvailabilityNo longer available']) assert.equal(parseStatus(text), 'sold', text);
   for (const text of ['Available', 'Vehicle available', 'Still available', 'In stock', 'For sale', 'Status: Available', 'In  stock']) assert.equal(parseStatus(text), 'available', text);
 });
