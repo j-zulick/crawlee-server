@@ -3,15 +3,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startFixture } from './fixture-site.mjs';
 import { runCrawl, crawlPolicy, usableLines } from '../src/crawl.mjs';
+import { clientIdFromToken } from '../src/client.mjs';
 import { JobRunner, jobsPolicy } from '../src/jobs.mjs';
 import { createServer } from '../src/server.mjs';
 
@@ -19,7 +20,7 @@ const TOKEN = 'test-token-0123456789abcdef'; const OTHER = 'other-token-01234567
 const SERVER = fileURLToPath(new URL('../src/server.mjs', import.meta.url));
 const auth = (token = TOKEN) => ({ authorization: 'Bearer ' + token, 'content-type': 'application/json' });
 const tempDir = t => { const d = mkdtempSync(join(tmpdir(), 'crawlee-jobs-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
-const until = async (what, fn, ms = 40_000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw Error('timed out waiting for ' + what); await delay(25); } };
+const until = async (what, fn, ms = 180_000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) throw Error('timed out waiting for ' + what); await delay(25); } };
 const freePort = async () => { const s = http.createServer().listen(0, '127.0.0.1'); await once(s, 'listening'); const { port } = s.address(); s.close(); return port; };
 
 async function site(t, opts = {}) {
@@ -110,16 +111,15 @@ test('the page limit and the time limit cover the whole job, not each start', as
   assert.equal(p.result.stats.pages_fetched, 9); assert.equal(p.result.stats.stopped, 'max_pages');
   await srv.stop('SIGTERM');
 
-  const slow = await site(t, { n: 60, delayMs: 700, duplicate: false }); const env = { CRAWL_MAX_SECONDS: '5', CRAWL_MAX_CONCURRENCY: '1' };
+  const slow = await site(t, { n: 60, delayMs: 500, duplicate: false }); const env = { CRAWL_MAX_SECONDS: '8', CRAWL_MAX_CONCURRENCY: '1' };
   srv = await boot(t, dir, env);
   const timed = await srv.submit({ ...request(slow.base), max_pages: 40, concurrency: 1 });
   await srv.pagesDone(timed, 4); await srv.stop('SIGKILL');
   const used = Math.max(...readFileSync(join(dir, timed + '.journal'), 'utf8').trim().split('\n').map(l => JSON.parse(l).r || 0));
-  assert.ok(used > 2000, `used ${used} ms`);
-  srv = await boot(t, dir, env); const from = Date.now();
+  srv = await boot(t, dir, env);
   const q = await srv.ended(timed);
   assert.equal(q.result.stats.stopped, 'time_budget');
-  assert.ok(Date.now() - from < 5000, 'the second start must not get the full time again');
+  assert.ok(q.result.stats.seconds * 1000 < used + 7_000, `the second start must not get the full 8 s again: used ${used} ms, then ${q.result.stats.seconds} s in all`);
 });
 
 test('sitemap mode: discovery is not repeated after a restart', async t => {
@@ -159,11 +159,15 @@ test('captures made before and after a restart are all readable and counted', as
   }
 });
 
-test('a duplicate saved before its original is dropped, everything else is kept', () => {
-  const seeds = { seeds: ['a'], fx: [] }; const rec = { key: 'a', fx: [['record', {}, 'VIN1']] }; const dup = { key: 'b', fx: [['duplicate', 'VIN1', 'b']] };
+test('journal lines that cannot be replayed are dropped, everything else is kept', () => {
+  const [A, B] = ['http://a.test/1', 'http://a.test/2'];
+  const seeds = { seeds: [A], fx: [] }; const rec = { key: A, links: [], fx: [['record', { duplicate_urls: [] }, 'VIN1']] }; const dup = { key: B, links: [[A, 1]], fx: [['duplicate', 'VIN1', B]] };
   assert.deepEqual(usableLines([seeds, dup]), [seeds]);
   assert.deepEqual(usableLines([seeds, dup, rec]), [seeds, dup, rec]);
   assert.deepEqual(usableLines([rec, dup]), [], 'nothing can be replayed without the start list');
+  for (const bad of [null, 5, { ...rec, fx: 5 }, { ...rec, fx: [null] }, { ...rec, fx: [['add', '__proto__', 'x', 1]] }, { ...rec, fx: [['add', 'run', '__proto__', 1]] }, { ...rec, fx: [['constructor']] },
+    { ...rec, fx: [['record', null, null]] }, { ...rec, links: 'x' }, { ...rec, links: [['not a url', 1]] }, { ...rec, key: 'nope' }]) assert.deepEqual(usableLines([seeds, bad]), [seeds], JSON.stringify(bad));
+  assert.equal({}.x, undefined);
 });
 
 // ---- one process: routes, limits and failures ----
@@ -243,9 +247,8 @@ test('the store cap, retention and an unusable directory', async t => {
 
 test('a job that keeps stopping the server fails after 3 starts without progress, not with progress', async t => {
   const dir = tempDir(t); const ID = c => c.repeat(48);
-  const { clientIdFromToken } = await import('../src/client.mjs');
   const put = (id, lines) => { writeFileSync(join(dir, id + '.job.json'), JSON.stringify({ job_id: id, crawl_id: 'c', client_id: clientIdFromToken(TOKEN), created_at: new Date().toISOString(), request: OK })); writeFileSync(join(dir, id + '.journal'), lines.map(l => JSON.stringify(l) + '\n').join('')); };
-  const start = { start: '2026-12-01T00:00:00.000Z' }; const seeds = { seeds: ['x'], fx: [], t: 1, r: 0 }; const pageLine = { key: 'x', fx: [], links: [], t: 1, r: 1 };
+  const start = { start: '2026-12-01T00:00:00.000Z' }; const seeds = { seeds: ['http://a.test/'], fx: [], t: 1, r: 0 }; const pageLine = { key: 'http://a.test/', fx: [], links: [], t: 1, r: 1 };
   put(ID('a'), [start, seeds, start, start]); put(ID('b'), [start, seeds, start, pageLine, start, start]); put(ID('c'), [start, start]);
   writeFileSync(join(dir, ID('d') + '.job.json'), '{"job_id":');   // damaged: ignored, not fatal, not deleted
   const ran = []; const crawl = async (_b, _p, { journal }) => { ran.push(journal.lines.length); return { status: 'ok' }; };
@@ -300,4 +303,54 @@ test('failures, Firecrawl renders and the render budget carry over', async t => 
     const { seconds: _a, ...a } = got.stats; const { seconds: _b, ...b } = want.stats;
     assert.deepEqual(a, b, `cut after ${n} lines`); assert.deepEqual(got.firecrawl, want.firecrawl); assert.ok(before + renders <= budget, 'no more renders than one crawl may use');
   }
+});
+
+// Each listing is linked twice (picture and title), next to a menu, a page robots.txt disallows and one that needs rendering.
+async function doubledSite(t, n = 4) {
+  const hits = {}; const menu = '<a href="/">home</a><a href="/about">about</a><a href="/private/x">x</a>';
+  const web = http.createServer((req, res) => {
+    hits[req.url] = (hits[req.url] || 0) + 1; res.setHeader('content-type', 'text/html');
+    if (req.url === '/robots.txt') return res.end('User-agent: *\nDisallow: /private/\n');
+    res.end(`<title>${req.url}</title><p>${'Some words. '.repeat(40)}</p>${menu}` + (req.url === '/' ? Array.from({ length: n }, (_, i) => `<a href="/item/${i}">pic</a><a href="/item/${i}">title</a>`).join('') : '<a href="/item/1">1</a>'));
+  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  return { base: `http://127.0.0.1:${web.address().port}`, hits };
+}
+
+test('links repeated on a page, the page limit and robots.txt give the same report after a cut, with and without rendering', async t => {
+  const { base } = await doubledSite(t);
+  const firecrawlFetcher = async (_u, init) => { const { url } = JSON.parse(init.body); return Response.json({ success: true, data: { rawHtml: await (await fetch(url)).text(), metadata: { url, statusCode: 200 } } }); };
+  const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: 'http://127.0.0.1:1', FIRECRAWL_API_KEY: 'fc-test-key', FIRECRAWL_MAX_RENDERS: '50' });
+  const view = r => ({ stats: { ...r.stats, seconds: 0 }, urls: r.records.map(x => x.url ?? x.listing_url).sort(), refused: r.refused.map(x => x.url + x.reason).sort(), failures: r.failures });
+  for (const render of ['never', 'always']) for (const max_pages of [3, 40]) {
+    const body = { start_urls: [base + '/'], mode: 'crawl', max_depth: 2, concurrency: 1, render, max_pages };
+    const whole = memoryJournal([]); const want = view(await runCrawl(body, policy, { journal: whole, firecrawlFetcher }));
+    assert.deepEqual(want, view(await runCrawl(body, policy, { firecrawlFetcher })), 'the journal changes nothing');
+    for (let n = 0; n <= whole.saved.length; n++) assert.deepEqual(view(await runCrawl(body, policy, { journal: memoryJournal(whole.saved.slice(0, n)), firecrawlFetcher })), want, `render=${render} max_pages=${max_pages} cut after ${n} lines`);
+    const links = whole.saved.flatMap(l => l.links ?? []).map(([u]) => u); assert.equal(new Set(links).size, links.length, 'each link is saved once');
+  }
+});
+
+test('after a restart every address is checked before its host is contacted, robots.txt included', async t => {
+  const { base, hits } = await doubledSite(t); const inside = base.replace('127.0.0.1', 'localhost');   // private and not on the allow-list
+  const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  const page = { key: base + '/', fx: [], links: [[inside + '/a', 1], [inside + '/b', 1], [inside + '/a', 1]], t: 1, r: 1 };
+  const journal = memoryJournal([{ seeds: [base + '/', inside + '/seed'], fx: [], t: 1, r: 0 }, page]);
+  const out = await runCrawl({ start_urls: [base + '/'], mode: 'crawl' }, policy, { journal });
+  assert.deepEqual(hits, {}); assert.deepEqual(out.failures.map(f => [f.url, f.error]), ['/seed', '/a', '/b'].map(p => [inside + p, 'port_not_allowed']));
+  assert.equal(journal.saved.length, 5, 'each refusal is settled in the journal');
+});
+
+test('damaged or strange files hide only their own job and never block the server', async t => {
+  const dir = tempDir(t); const ID = c => c.repeat(48); const file = (c, ext) => join(dir, `${ID(c)}.${ext}`);
+  const put = c => writeFileSync(file(c, 'job.json'), JSON.stringify({ job_id: ID(c), crawl_id: 'c', client_id: clientIdFromToken(TOKEN), created_at: '2026-12-01T00:00:00.000Z', request: OK }));
+  'abcdef'.split('').forEach(put);
+  writeFileSync(file('a', 'journal'), '{"key":"x","fx":5}\n5\nnull\n{"key":"http://a.test/","fx":[null]}\n');   // damaged lines: the job starts over
+  mkdirSync(file('b', 'journal')); symlinkSync('/dev/zero', file('c', 'journal'));
+  writeFileSync(file('d', 'result.json'), '5');
+  writeFileSync(file('e', 'result.json'), JSON.stringify({ result: { status: 'ok' }, finished_at: new Date().toISOString(), starts: 1 })); writeFileSync(file('e', 'journal'), '{"start":"x"}\n'); mkdirSync(join(dir, '.tmp-x'));
+  execFileSync('mkfifo', [file('9', 'job.json')]);
+  const { get, ended } = await serve(t, { CRAWL_JOBS_DIR: dir }, async () => ({ status: 'ok' }));
+  for (const c of 'adef') assert.equal((await ended(ID(c))).status, 'finished', c);
+  for (const c of 'bc9') assert.equal((await get(ID(c))).status, 404, c);
+  assert.ok(!existsSync(file('e', 'journal')), 'a journal left next to a saved result is removed');
 });

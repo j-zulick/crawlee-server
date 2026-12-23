@@ -5,7 +5,7 @@
 // The .json files are written under a ".tmp-" name, flushed and renamed. The journal is append-only, one JSON line per
 // start and per finished page, each flushed before the crawl moves on.
 import { randomBytes, randomUUID } from 'node:crypto';
-import { open, rename, rm, readdir, readFile, stat, access, constants } from 'node:fs/promises';
+import { open, rename, rm, readdir, stat, access, constants } from 'node:fs/promises';
 import { join } from 'node:path';
 import { BadRequest } from './crawl.mjs';
 import { UrlRefused } from './ssrf.mjs';
@@ -24,7 +24,19 @@ export function jobsPolicy(env = {}) {
 }
 
 // Whole lines only: a line cut off by a crash, or damaged, is left out and its page is fetched again.
-const parseLines = text => text.split('\n').flatMap(l => { try { const o = JSON.parse(l); return o && typeof o === 'object' ? [o] : []; } catch { return []; } });
+const isLine = l => !!l && typeof l === 'object' && (typeof l.start === 'string' || (Array.isArray(l.fx) && l.fx.every(Array.isArray) && (Array.isArray(l.seeds) || typeof l.key === 'string')));
+const parseLines = text => text.split('\n').flatMap(l => { try { const o = JSON.parse(l); return isLine(o) ? [o] : []; } catch { return []; } });
+
+// Reads a regular file of a bounded size. A link, pipe or device in the directory is refused instead of followed.
+const MAX_FILE_BYTES = 100_000_000;
+async function readOwn(path) {
+  const fh = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > MAX_FILE_BYTES) throw Object.assign(Error('not a usable file'), { code: 'EFILE' });
+    return await fh.readFile('utf8');
+  } finally { await fh.close(); }
+}
 
 const recordsIn = line => (line.fx || []).filter(e => e[0] === 'record').length;
 const progressOf = lines => { const pages = lines.filter(l => typeof l.key === 'string'); return { pages: pages.length, records: pages.reduce((n, l) => n + recordsIn(l), 0) }; };
@@ -63,19 +75,23 @@ export class JobRunner {
     } catch (e) { await rm(tmp, { force: true }).catch(() => {}); throw e; }
   }
 
-  async #read(id, ext) { try { return JSON.parse(await readFile(this.#path(id, ext), 'utf8')); } catch { return null; } }
-  async #lines(id) { try { return parseLines(await readFile(this.#path(id, 'journal'), 'utf8')); } catch (e) { if (e.code === 'ENOENT') return []; throw e; } }
+  async #read(id, ext) { try { return JSON.parse(await readOwn(this.#path(id, ext))); } catch { return null; } }
+  async #lines(id) { try { return parseLines(await readOwn(this.#path(id, 'journal'))); } catch (e) { if (e.code === 'ENOENT') return []; throw e; } }
 
   async #load() {
     const names = await readdir(this.cfg.dir);
-    for (const f of names.filter(n => n.startsWith('.tmp-'))) await rm(join(this.cfg.dir, f), { force: true });
+    for (const f of names.filter(n => n.startsWith('.tmp-'))) await rm(join(this.cfg.dir, f), { force: true }).catch(() => {});
     for (const f of names.filter(n => n.endsWith('.job.json') && ID_RE.test(n.slice(0, 48)) && n.length === 57)) {
       const id = f.slice(0, 48);
       const meta = await this.#read(id, 'job.json');
-      if (meta?.job_id !== id || !meta.request) { console.error('job_unreadable', id); continue; }
-      const end = await this.#read(id, 'result.json');
-      if (end) this.#jobs.set(id, { meta, status: end.error ? 'failed' : 'finished', startedAt: end.started_at, finishedAt: end.finished_at, starts: end.starts });
-      else this.#jobs.set(id, { meta, status: 'queued', ...this.#progress(await this.#lines(id)) });
+      // One damaged job must not hide the others.
+      const lines = await this.#lines(id).catch(() => null);
+      if (meta?.job_id !== id || !meta.request || typeof meta.created_at !== 'string' || !lines) { console.error('job_unreadable', id); continue; }
+      const end = await this.#read(id, 'result.json');   // a damaged result counts as none: the job runs again
+      if (end && Number.isFinite(Date.parse(end.finished_at)) && (end.result || end.error)) {
+        await rm(this.#path(id, 'journal'), { force: true }).catch(() => {});   // left when the stop came right after the result was saved
+        this.#jobs.set(id, { meta, status: end.error ? 'failed' : 'finished', startedAt: end.started_at, finishedAt: end.finished_at, starts: end.starts });
+      } else this.#jobs.set(id, { meta, status: 'queued', ...this.#progress(lines) });
     }
     await this.sweep();
   }
@@ -131,14 +147,13 @@ export class JobRunner {
 
   async #runJob(job) {
     const { job_id: id, crawl_id: crawlId, client_id: clientId, request } = job.meta;
-    job.status = 'running';
     let file = null; let outcome;
     try {
       const lines = await this.#lines(id);
       let stuck = 0; for (const l of lines) stuck = l.start ? stuck + 1 : l.key ? 0 : stuck;   // starts since the last finished page
       // The start is saved first, so a job that kills the server is counted.
       const starts = [...lines.filter(l => l.start), { start: new Date().toISOString() }];
-      Object.assign(job, { startedAt: starts[0].start, starts: starts.length });
+      Object.assign(job, { status: 'running', startedAt: starts[0].start, starts: starts.length });
       if (stuck >= MAX_STARTS_WITHOUT_PROGRESS) { job.starts--; outcome = { error: 'restart_limit' }; }
       else {
         const body = ls => ls.map(l => JSON.stringify(l) + '\n').join('');

@@ -59,14 +59,19 @@ the start URLs and queued links that have no line of their own.
 - For `sitemap` and `map`, the discovered URLs are saved, so discovery is not repeated once it has finished.
 
 **Limits carry over.** Pages, time, the Firecrawl budget and `crawl_id` continue from the journal, so a restart does not
-give a job more than one crawl's allowance. Time the server was down does not count. The current server settings and the
-address guard apply again after a restart.
+give a job more than one crawl's allowance. Time the server was down does not count. A Firecrawl render that was
+in progress at the stop is not counted, so each restart can add a few renders to the budget. The current server settings apply after
+a restart, and every address is checked again before its host is contacted, robots.txt included.
 
 **One crawl at a time still holds.** Jobs and `POST /v1/crawl` share the same slot in arrival order. A waiting job does not
 take one of the `CRAWL_MAX_QUEUED` places.
 
 **A job that kills the server stops being retried.** After 3 starts in a row without one more finished page it fails with
 `restart_limit`.
+
+**Damaged files.** A damaged journal line is ignored and its page fetched again. A job whose file or journal can't be read (also a
+link, pipe or file over 100 MB) is logged as `job_unreadable`, left in place and answered with 404; other jobs are not affected.
+A job that failed with `job_store_write_failed` could not save that failure, so it is tried again after the next restart.
 
 **Files.** In `CRAWL_JOBS_DIR`, mode 0600: `<job_id>.job.json` (request, owner), `<job_id>.journal` and
 `<job_id>.result.json`. The first and last are written under a temporary name, flushed and renamed. The job file is on disk
