@@ -296,8 +296,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     current.run(own, count);
     const key = request.uniqueKey ?? keyOf(request.url);
     await save({ key, skipped: true, links: [] }, own);
-    // Crawlee does not count it as a page (robots.txt, or a redirect to another host), so its place goes to a waiting page.
-    if (places.delete(key)) for (const r of waiting.splice(0)) await queue.reclaimRequest(r);
+    // Crawlee does not count a queued page that robots.txt disallows or that redirects to another host, so its place goes to
+    // a waiting page. Without a journal, links skipped inside a page handler also come here, for example with 'limit'; such a
+    // link can lead to a page that is being fetched, which keeps its place.
+    if (['robotsTxt', 'redirect'].includes(reason) && places.delete(key)) for (const r of waiting.splice(0)) await queue.reclaimRequest(r);
   };
   // Crawlee counts pages per run, so a resumed job gets what is left. Pages skipped by robots.txt never counted.
   const pagesLeft = req.max_pages - new Set(past.slice(1).filter(l => !l.skipped).map(l => l.key)).size;
@@ -526,7 +528,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       await guardProxy.close();
     }
   }
-  if (!stoppedReason && run.pages >= req.max_pages) stoppedReason = 'max_pages';
+  // Error pages take a place but are not in run.pages; links left out for the page limit show that it was reached.
+  if (!stoppedReason && (run.pages >= req.max_pages || skippedCounts.limit)) stoppedReason = 'max_pages';
 
   const capNote = [];
   if (cap.problem) capNote.push(`Page capture was requested but could not be written (${cap.problem}); records were returned without capture fields${cap.stored ? ' for the pages after the failure' : ''}.`);

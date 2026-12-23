@@ -282,6 +282,13 @@ async function errorSite(t, status, body, rendered) {
 }
 const SHELL = '<!doctype html><html><head><title>Loading…</title><script src="/app.js"></script></head><body><div id="root"></div></body></html>';
 
+test('config: slashes at the end of FIRECRAWL_URL are dropped, in linear time', () => {
+  for (const [given, url] of [['http://fc.test:3002', 'http://fc.test:3002'], [' http://fc.test/// ', 'http://fc.test'], ['http://fc.test/base/', 'http://fc.test/base'], ['///', null]]) assert.equal(firecrawlPolicy({ FIRECRAWL_URL: given })?.url ?? null, url);
+  const long = 'http://fc.test/' + '/'.repeat(200_000) + 'x'; const from = Date.now();
+  assert.equal(firecrawlPolicy({ FIRECRAWL_URL: long }).url, long);
+  assert.ok(Date.now() - from < 3_000, 'took ' + (Date.now() - from) + ' ms');   // the regex it replaced took over 10 s
+});
+
 test('a 404 page is a record only when Firecrawl gets the real page', async t => {
   const real = await errorSite(t, () => 404, SHELL, url => ({ rawHtml: '<title>Real page</title><p>Built by JavaScript</p>', metadata: { url, statusCode: 200 } }));
   const got = await runCrawl({ start_urls: [real.base + '/a'], mode: 'page' }, policyWith('http://127.0.0.1:1'), { firecrawlFetcher: real.firecrawlFetcher });
@@ -301,7 +308,8 @@ test('a 404 page is a record only when Firecrawl gets the real page', async t =>
 
 test('links from a page recovered through Firecrawl do not take the crawl over max_pages', async t => {
   const links = Array.from({ length: 20 }, (_, i) => `<a href="/p${i}">p</a>`).join('');
-  const s = await errorSite(t, url => (url === '/' ? 403 : 200), `<title>Page</title><p>${'Some words. '.repeat(30)}</p>`, url => ({ rawHtml: '<title>Start</title>' + links, metadata: { url, statusCode: 200 } }));
+  // Every page repeats the same links, like a site's menu: they lead to pages that are being fetched or are done.
+  const s = await errorSite(t, url => (url === '/' ? 403 : 200), `<title>Page</title><p>${'Some words. '.repeat(30)}</p>${links}`, url => ({ rawHtml: '<title>Start</title>' + links, metadata: { url, statusCode: 200 } }));
   for (const concurrency of [1, 2, 5]) {
     const out = await runCrawl({ start_urls: [s.base + '/'], max_pages: 6, concurrency }, policyWith('http://127.0.0.1:1'), { firecrawlFetcher: s.firecrawlFetcher });
     assert.equal(out.stats.pages_fetched, 6, `concurrency ${concurrency}`); assert.equal(out.stats.records, 6); assert.equal(out.stats.stopped, 'max_pages');

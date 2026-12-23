@@ -9,7 +9,8 @@
 import { readFileSync } from 'node:fs';
 
 export function firecrawlPolicy(env = {}) {
-  const url = (env.FIRECRAWL_URL || '').trim().replace(/\/+$/, '');
+  let url = (env.FIRECRAWL_URL || '').trim();
+  while (url.endsWith('/')) url = url.slice(0, -1);   // not a regex: /\/+$/ takes quadratic time on a long run of slashes
   if (!url) return null;
   let parsed; try { parsed = new URL(url); } catch { throw Error('FIRECRAWL_URL is not a valid URL'); }
   if (!['http:', 'https:'].includes(parsed.protocol)) throw Error('FIRECRAWL_URL must be http(s)');

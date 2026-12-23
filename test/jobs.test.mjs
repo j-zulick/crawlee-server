@@ -338,7 +338,7 @@ test('a resumed job keeps to max_pages with several pages at a time; a robots.tx
     hits.set(req.url, (hits.get(req.url) || 0) + 1);
     if (req.url === '/robots.txt') return setTimeout(() => res.end('User-agent: *\nDisallow: /private/\n'), 200);   // slow, so other pages are already waiting for a place
     const failing = req.url === '/p2' && hits.get('/p2') === 1;   // fails once, then works
-    setTimeout(() => { res.writeHead(failing ? 500 : 200, { 'content-type': 'text/html' }); res.end(`<title>${req.url}</title>`); }, 5);
+    setTimeout(() => { res.writeHead(failing ? 500 : 200, { 'content-type': 'text/html' }); res.end('<title>Page</title>'); }, 5);
   }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
   const base = `http://127.0.0.1:${web.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
   const names = ['/private/a', '/p1', '/p2', '/private/b', ...Array.from({ length: 20 }, (_, i) => `/p${i + 3}`)];
