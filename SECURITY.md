@@ -48,7 +48,7 @@ and needs no new secret.
   unknown id.
 - Rotating the token makes every older capture unreadable (new `client_id`, new MAC key) until the TTL sweep removes it
   (see docs/CAPTURE.md).
-- The MAC key comes from the shared token in 2.2.0. A per-client or separate key is a 2.4.0 question.
+- The MAC key comes from the shared token in 2.2.0. A per-client or separate key is open until there are per-client tokens.
 
 **Ownership.** Only the client whose token made the crawl can read a capture. Unknown, expired and other-client ids
 return the same 404. Ids are 192 random bits and there is no listing endpoint. Captured content is never logged or put

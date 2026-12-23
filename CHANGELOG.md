@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.5.0 — Dec 2026
+
+- New, **off by default**: jobs that survive a restart. With `CRAWL_JOBS_DIR` set, `POST /v1/jobs` crawls in the background
+  and `GET /v1/jobs/:id` returns the progress and the result. After a restart a job continues with the pages it had not
+  finished; page, time and Firecrawl limits cover the whole job. Without the setting nothing changes. See docs/JOBS.md.
+- Vehicle status: "Not currently available", "Not in stock", "No longer for sale", "Sale pending", "Off the market" and
+  similar are now read as sold. Text already read as sold still is (#37, in part).
+- SECURITY.md records the open `css-what` and `domutils` advisories: no fixed version fits `cheerio`'s ranges yet.
+
 ## 2.4.1 — Dec 2026
 
 - Security: the HTML parser `parse5` is pinned to 8.1.1 through an npm override (was 7.3.0, pulled in by `cheerio`). It

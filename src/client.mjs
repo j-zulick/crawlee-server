@@ -1,5 +1,5 @@
 // Client identity for captures. A capture is bound to the client that created it; only that client may read it.
-// 2.2.0 has one shared bearer token, so the client is derived from the token. 2.4.0 replaces the body of the
+// 2.2.0 has one shared bearer token, so the client is derived from the token. Per-client tokens would replace the body of the
 // resolver returned by makeResolveClient with a token -> client table; callers (resolveClient(request)) do not change.
 // The raw token is never stored or logged: only an HMAC of it is kept.
 import { createHmac, createHash, timingSafeEqual } from 'node:crypto';
