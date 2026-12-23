@@ -258,3 +258,5 @@ test('browser crawl: a job cut off after any page continues from its journal wit
   const vins = r => r.records.map(x => x.vin).sort();
   assert.deepEqual(vins(again), vins(want)); assert.equal(again.browser.pages_rendered, want.browser.pages_rendered); assert.equal(again.stats.pages_fetched, want.stats.pages_fetched);
 });
+
+test('PROOF ONLY, removed before review: fails where the browser tests are required', { skip: process.env.CRAWL_BROWSER_REQUIRED !== '1' }, () => assert.fail('proof'));
