@@ -3,11 +3,12 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { runCrawl, crawlPolicy, BadRequest } from './crawl.mjs';
+import { runCrawl, crawlPolicy, validateRequest, checkStarts, BadRequest } from './crawl.mjs';
 import { UrlRefused } from './ssrf.mjs';
 import { storeFor, isCaptureId, sha256Hex, captureMacKey } from './capture.mjs';
 import { makeResolveClient, ownsCapture } from './client.mjs';
 import { DEVICE_NAMES } from './browser.mjs';
+import { JobRunner, jobsPolicy, isJobId } from './jobs.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -20,9 +21,13 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
   const resolveClient = makeResolveClient(token);
   const maxQueued = Number(env.CRAWL_MAX_QUEUED || 2);
   let running = 0; const waiters = [];
-  const acquire = () => (running < 1 ? (running++, Promise.resolve()) : waiters.length >= maxQueued ? Promise.reject(Object.assign(Error('busy'), { busy: true })) : new Promise(r => waiters.push(r)));
+  let jobWaiting = 0;   // a waiting job is in line like a request but does not use up a CRAWL_MAX_QUEUED place
+  const acquire = () => (running < 1 ? (running++, Promise.resolve()) : waiters.length - jobWaiting >= maxQueued ? Promise.reject(Object.assign(Error('busy'), { busy: true })) : new Promise(r => waiters.push(r)));
   const release = () => { const n = waiters.shift(); if (n) n(); else running--; };
+  const acquireForJob = async () => { if (running < 1) { running++; return; } jobWaiting++; await new Promise(r => waiters.push(r)); jobWaiting--; };
   let served = 0;
+  const jobsCfg = jobsPolicy(env);
+  const jobs = jobsCfg && new JobRunner(jobsCfg, { acquire: acquireForJob, release, run: async (body, opts) => { const out = await crawl(body, policy, opts); served++; return out; } });
 
   const send = (res, code, obj) => { const b = JSON.stringify(obj); res.writeHead(code, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b), 'cache-control': 'no-store' }); res.end(b); };
 
@@ -64,15 +69,28 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
 
   const server = http.createServer(async (req, res) => {
     try {
-      if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true, version: VERSION, firecrawl: !!policy.firecrawl, browser: policy.browser ? { devices: DEVICE_NAMES } : false, robots: policy.respectRobots ? 'respected' : 'ignored', running, queued: waiters.length, served });
+      if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true, version: VERSION, firecrawl: !!policy.firecrawl, browser: policy.browser ? { devices: DEVICE_NAMES } : false, robots: policy.respectRobots ? 'respected' : 'ignored', running, queued: waiters.length, served, ...(jobs && { jobs: jobs.counts() }) });
       const clientId = resolveClient(req);
       if (!clientId) return send(res, 401, { error: 'unauthorized' });
       if (req.method === 'GET' && req.url.startsWith('/v1/captures/')) return await serveCapture(req, res, clientId);
-      if (req.method !== 'POST' || req.url !== '/v1/crawl') return send(res, 404, { error: 'not_found' });
+      if (jobs && req.method === 'GET' && req.url.startsWith('/v1/jobs/')) {
+        const id = req.url.slice('/v1/jobs/'.length);
+        if (!isJobId(id)) return send(res, 400, { error: 'invalid_job_id' });
+        const job = await jobs.view(id, clientId);
+        return job ? send(res, 200, job) : send(res, 404, { error: 'job_not_found' });
+      }
+      const asJob = !!jobs && req.url === '/v1/jobs';
+      if (req.method !== 'POST' || (req.url !== '/v1/crawl' && !asJob)) return send(res, 404, { error: 'not_found' });
       if (!/^application\/json/.test(req.headers['content-type'] || '')) return send(res, 415, { error: 'json_required' });
       let size = 0; const chunks = [];
       for await (const c of req) { size += c.length; if (size > 64_000) return send(res, 413, { error: 'body_too_large' }); chunks.push(c); }
       let body; try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return send(res, 400, { error: 'invalid_json' }); }
+      if (asJob) {
+        await checkStarts(validateRequest(body, policy).start_urls, policy);
+        const added = await jobs.add(body, clientId);
+        if (added.problem) return send(res, added.problem === 'jobs_unavailable' ? 503 : 429, { error: added.problem });
+        return send(res, 202, { job_id: added.job_id, status: 'queued' });
+      }
       try { await acquire(); } catch { return send(res, 429, { error: 'busy', retry_after_s: 30 }); }
       try { const out = await crawl(body, policy, { clientId }); served++; return send(res, 200, out); }
       finally { release(); }
@@ -86,6 +104,7 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
   });
   // Expired captures are removed now and then hourly, for as long as the server runs.
   server.on('close', storeFor(policy.capture).start());
+  if (jobs) server.on('close', () => jobs.close());
   return server;
 }
 
