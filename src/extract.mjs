@@ -59,11 +59,18 @@ export function parseYear(v) {
   return m ? Number(m[1]) : null;
 }
 
+// "Financing not available", "Price: unavailable", "Not available for test drive": the negation is about something other
+// than the item, so the phrase is dropped before the status is read. Only these named subjects count; anything else
+// keeps its plain reading ("Vehicle not available" and "Not available at this time" are still sold).
+const NOT_AVAILABLE = '(?:unavailable|not (?:currently )?available|no longer available)';
+const OTHER_SUBJECT = '(?:financing|finance|leasing|prices?|pricing|warrant(?:y|ies)|deliver(?:y|ies)|shipping|pick-?up|test[ -]drives?|trade-?ins?|photos?|pictures?|images?|videos?|details?|description|discounts?|rebates?|vehicle history|history reports?|carfax)';
+const OTHER_NEGATED = new RegExp(`\\b${OTHER_SUBJECT}(?: (?:information|info|options?))?\\s*[:\\-–]?\\s*(?:(?:is|are|currently|temporarily) )*${NOT_AVAILABLE}\\b|\\b${NOT_AVAILABLE} for (?:an? )?${OTHER_SUBJECT}\\b`, 'g');
+
 export function parseStatus(v) {
-  const s = String(v ?? '').toLowerCase();
-  if (!s) return null;
+  const s = String(v ?? '').toLowerCase().replace(/\s+/g, ' ').replace(OTHER_NEGATED, ' ');
+  if (!s.trim()) return null;
   // Negated phrases first: /available/ below would otherwise match inside "unavailable".
-  if (/sold|outofstock|out of stock|discontinued|soldout|pending sale|unavailable|not available|no longer available/.test(s)) return 'sold';
+  if (/sold|outofstock|out of stock|discontinued|soldout|pending sale|unavailable|not (?:currently )?available|no longer available/.test(s)) return 'sold';
   if (/instock|in stock|available|for sale|onlineonly|limitedavailability|preorder/.test(s)) return 'available';
   return null;
 }
