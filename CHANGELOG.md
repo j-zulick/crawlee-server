@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.5.1 — Dec 2026
+
+- Fix: an HTML page answered with 404, 410 or another 4xx is now a failure (`http_404`), as in browser mode, and no longer
+  a record. Its links are not followed. If Firecrawl gets the real page, that page is still the record. A crawl that meets
+  such pages now reports `partial` instead of `ok`.
+- Fix: a crawl no longer goes over `max_pages`. A resumed job, or a crawl with a page recovered through Firecrawl, could
+  fetch up to `concurrency` - 1 pages too many. `stats.stopped` is also `max_pages` when error pages used part of the limit.
+- Page capture: a page that is too large as plain HTML but is then rendered and stored is no longer also counted as not stored.
+- Reading `FIRECRAWL_URL` no longer uses a regular expression with quadratic run time (code scanning alert 1). Only the
+  server's own settings reached it, never a request or a crawled page.
+- Tests and build only: a failing browser test now fails the browser image build.
+
 ## 2.5.0 — Dec 2026
 
 - New, **off by default**: jobs that survive a restart. With `CRAWL_JOBS_DIR` set, `POST /v1/jobs` crawls in the background

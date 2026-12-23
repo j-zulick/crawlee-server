@@ -281,3 +281,26 @@ test('non-HTML responses are reported as clean failures, not extraction errors',
   assert.deepEqual(ok.failures, [{ url: base + '/data.json', error: 'non_html' }]);
   assert.ok(![...missing.failures, ...ok.failures].some(f => /is not a function/.test(f.error)));
 });
+
+test('an HTML error page (404, 410) is a failure, not a record, and its links are not followed', async t => {
+  const hits = [];
+  const server = http.createServer((req, res) => {
+    hits.push(req.url);
+    if (req.url === '/robots.txt') { res.writeHead(404); return res.end(); }
+    const status = { '/gone': 410, '/missing': 404 }[req.url] ?? 200;
+    res.writeHead(status, { 'content-type': 'text/html' });
+    res.end(`<title>Page ${status}</title><h1>2020 Ford Bronco</h1><p>$21,000, 9,000 miles</p>` + (req.url === '/' ? '<a href="/missing">a</a><a href="/gone">b</a><a href="/fine">c</a>' : status === 200 ? '' : '<a href="/from-error-page">home</a>'));
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  for (const profile of ['generic', 'vehicle']) {
+    const out = await runCrawl({ start_urls: [base + '/'], profile, listings_only: false, max_depth: 3 }, policy);
+    assert.deepEqual(out.records.map(r => r.url ?? r.listing_url).sort(), [base + '/', base + '/fine'], profile);
+    assert.deepEqual(out.failures.sort((a, b) => a.url.localeCompare(b.url)), [{ url: base + '/gone', error: 'http_410' }, { url: base + '/missing', error: 'http_404' }]);
+    assert.equal(out.stats.pages_fetched, 2); assert.equal(out.status, 'partial');
+  }
+  assert.ok(!hits.includes('/from-error-page'));
+  const only = await runCrawl({ start_urls: [base + '/missing'], mode: 'page' }, policy);
+  assert.equal(only.status, 'failed'); assert.deepEqual(only.records, []);
+});

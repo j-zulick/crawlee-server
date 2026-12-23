@@ -25,7 +25,7 @@ the page was fetched. One container, one token, safe against requests to private
 ```bash
 docker run -d --name crawlee-server -p 127.0.0.1:8794:8794 \
   -e CRAWL_TOKEN="$(openssl rand -hex 32 | tee crawl.token)" \
-  ghcr.io/j-zulick/crawlee-server:2.5.0
+  ghcr.io/j-zulick/crawlee-server:2.5.1
 
 curl -s localhost:8794/v1/crawl -H "Authorization: Bearer $(cat crawl.token)" -H 'Content-Type: application/json' -d '{
   "start_urls": ["https://books.toscrape.com/catalogue/category/books/poetry_23/index.html"],
@@ -48,7 +48,7 @@ Browser mode with device views (2.3.0) needs the `-browser` image, which adds Ch
 [docs/BROWSER.md](docs/BROWSER.md)):
 
 ```bash
-docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.5.0-browser
+docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.5.1-browser
 # then, for example:
 #   { "start_urls": ["https://example.com/listings"], "mode": "page", "render": "browser", "device": "mobile" }
 ```
@@ -89,7 +89,8 @@ Crawlee owns the queue, limits, robots.txt, SSRF checks and extraction. Firecraw
 
 The response has `status`, `stats`, `records`, `failures`, `refused` (with reasons), a `firecrawl` block (pages
 rendered, blocked pages recovered, failures), a `browser` block in browser mode (device, user agent, pages rendered,
-requests blocked by the address guard) and `limitations`.
+requests blocked by the address guard) and `limitations`. A page that answers with an HTTP error (404, for example) is a
+failure, never a record.
 
 Errors from `POST /v1/crawl`:
 
