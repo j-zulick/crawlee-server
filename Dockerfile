@@ -31,11 +31,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends procps \
 COPY src ./src
 # Browser crawl tests against the installed Chromium. They must run, not skip (CRAWL_BROWSER_REQUIRED=1). Run on amd64
 # only: the arm64 image is built under QEMU, where Chromium is too slow to test reliably; it is the same code and
-# Playwright build for both.
+# Playwright build for both. `&&` before the cleanup: with `;` a failing test would not fail the build.
 COPY test /tmp/test
 RUN if [ "$TARGETARCH" = "amd64" ] || [ -z "$TARGETARCH" ]; then \
       cd /app && cp -r /tmp/test ./test && CRAWL_BROWSER_REQUIRED=1 node --test test/browser.test.mjs; \
-    fi; rm -rf /app/test /tmp/test
+    fi && rm -rf /app/test /tmp/test
 RUN mkdir -p /var/lib/crawlee-captures /var/lib/crawlee-jobs && chown node:node /var/lib/crawlee-captures /var/lib/crawlee-jobs
 # HOME=/tmp: Chromium writes its profile and crash files under HOME and /tmp; the root filesystem stays read-only.
 ENV NODE_ENV=production CRAWL_BIND=0.0.0.0 CRAWL_PORT=8794 CRAWLEE_PERSIST_STORAGE=false CRAWLEE_STORAGE_DIR=/tmp/crawlee \
