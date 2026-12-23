@@ -60,11 +60,12 @@ export function parseYear(v) {
 }
 
 // "Financing not available", "Price: unavailable", "Not available for test drive": the negation is about something other
-// than the item, so the phrase is dropped before the status is read. Only these named subjects count; anything else
-// keeps its plain reading ("Vehicle not available" and "Not available at this time" are still sold).
-const NOT_AVAILABLE = '(?:unavailable|not (?:currently )?available|no longer available)';
-const OTHER_SUBJECT = '(?:financing|finance|leasing|prices?|pricing|warrant(?:y|ies)|deliver(?:y|ies)|shipping|pick-?up|test[ -]drives?|trade-?ins?|photos?|pictures?|images?|videos?|details?|description|discounts?|rebates?|vehicle history|history reports?|carfax)';
-const OTHER_NEGATED = new RegExp(`\\b${OTHER_SUBJECT}(?: (?:information|info|options?))?\\s*[:\\-–]?\\s*(?:(?:is|are|currently|temporarily) )*${NOT_AVAILABLE}\\b|\\b${NOT_AVAILABLE} for (?:an? )?${OTHER_SUBJECT}\\b`, 'g');
+// than the item, so the phrase is dropped before the status is read. Kept narrow, because a dropped "not available" can make
+// a gone item look available: only these subjects, directly in front of the negation (no dash between them), or "not
+// available for <subject>" with nothing joined to it. "Pickup" is left out of the first form: it is also a body style.
+const OTHER_SUBJECT = '(?:financing|leasing|prices?|pricing|warranty|delivery|shipping|test[ -]drives?|trade-?ins?|photos?|pictures?|images?|videos?|carfax)';
+const NOT_AVAILABLE = '(?:unavailable|not (?:currently )?available)';
+const OTHER_NEGATED = new RegExp(`(?:^|[.;,|!] ?)${OTHER_SUBJECT}(?: (?:information|info|options?))?(?: ?: ?| )(?:(?:is|are|currently|temporarily) )*${NOT_AVAILABLE}\\b|\\bnot (?:currently )?available for (?:an? )?(?:${OTHER_SUBJECT}|pick-?up)\\b(?! ?(?:,|/|&|or\\b|and\\b))`, 'g');
 
 export function parseStatus(v) {
   const s = String(v ?? '').toLowerCase().replace(/\s+/g, ' ').replace(OTHER_NEGATED, ' ');
