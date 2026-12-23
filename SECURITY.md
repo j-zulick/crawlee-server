@@ -72,7 +72,8 @@ other entries are the packages above them. Nothing in the allowed version ranges
   outside the range `cheerio-select` declares.
 - **`css-what`:** it parses selectors, not pages. Selectors come only from callers holding the bearer token, and each is
   under 300 characters.
-- **`domutils`:** it works on crawled pages, so a hostile page can reach it. In a local crawl, a page of 10,000 nested
-  elements was reported as a failure for that page (`Maximum call stack size exceeded`) and the rest of the crawl
-  finished. The excessive-CPU advisories were not tested here.
+- **`domutils`:** it works on crawled pages, so a hostile page can reach it. The excessive-CPU advisories were not tested
+  here. A related limit: in a local crawl, a page of 10,000 nested elements failed with `Maximum call stack size
+  exceeded` and the rest of the crawl finished. That overflow comes from `domhandler`'s clone step, so updating
+  `domutils` alone would not remove it.
 - **Recheck** when `cheerio` or `cheerio-select` publishes a new release.
