@@ -262,7 +262,7 @@ test('a job that keeps stopping the server fails after 3 starts without progress
 });
 
 test('a result that cannot be saved is reported, not lost silently', { skip: process.getuid?.() === 0 && 'root ignores directory permissions' }, async t => {
-  const dir = tempDir(t); t.after(() => chmodSync(dir, 0o700));
+  let dir; t.after(() => chmodSync(dir, 0o700)); dir = tempDir(t);   // writable again before it is removed
   const { post, ended } = await serve(t, { CRAWL_JOBS_DIR: dir }, async () => { chmodSync(dir, 0o500); return { status: 'ok' }; });
   const j = await ended((await (await post(OK)).json()).job_id);
   assert.equal(j.status, 'failed'); assert.equal(j.error, 'job_store_write_failed');
@@ -335,7 +335,7 @@ test('links repeated on a page, the page limit and robots.txt give the same repo
 test('after a restart every address is checked before its host is contacted, robots.txt included', async t => {
   const { base, hits } = await doubledSite(t); const inside = base.replace('127.0.0.1', 'localhost');   // private and not on the allow-list
   const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
-  const page = { key: base + '/', fx: [], links: [[inside + '/a', 1], [inside + '/b', 1], [inside + '/a', 1]], t: 1, r: 1 };
+  const page = { key: base, fx: [], links: [[inside + '/a', 1], [inside + '/b', 1], [inside + '/a', 1]], t: 1, r: 1 };
   const journal = memoryJournal([{ seeds: [base + '/', inside + '/seed'], fx: [], t: 1, r: 0 }, page]);
   const out = await runCrawl({ start_urls: [base + '/'], mode: 'crawl' }, policy, { journal });
   assert.deepEqual(hits, {}); assert.deepEqual(out.failures.map(f => [f.url, f.error]), ['/seed', '/a', '/b'].map(p => [inside + p, 'port_not_allowed']));
