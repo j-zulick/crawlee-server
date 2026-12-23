@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 2.4.1 — Dec 2026
 
+- Security: the HTML parser `parse5` is pinned to 8.1.1 through an npm override (was 7.3.0, pulled in by `cheerio`). It
+  fixes a published high-severity denial of service in the parser that reads browser-rendered and Firecrawl-rendered
+  pages. Pages fetched over plain HTTP are parsed by `htmlparser2` instead.
 - Dependencies: Crawlee 4.0.1 (`@crawlee/cheerio`, `@crawlee/core`, `@crawlee/http-client`, `@crawlee/impit-client`,
   `@crawlee/playwright`), Playwright 1.66.0 and proxy-chain 3.0.4. Supersedes Dependabot #49, #50 and #51.
-- Security: the HTML parser `parse5` is pinned to 8.1.1 through an npm override (was 7.3.0, pulled in by `cheerio`). It
-  fixes a published high-severity denial of service in the parser that reads crawled pages.
 
 ## 2.4.0 — Dec 2026
 
