@@ -61,7 +61,8 @@ the start URLs and queued links that have no line of their own.
 **Limits carry over.** Pages, time, the Firecrawl budget and `crawl_id` continue from the journal, so a restart does not
 give a job more than one crawl's allowance. Time the server was down does not count. A Firecrawl render that was
 in progress at the stop is not counted, so each restart can add a few renders to the budget. The current server settings apply after
-a restart, and every address is checked again before its host is contacted, robots.txt included.
+a restart, and every address is checked again before its host is contacted, robots.txt included
+(if DNS does not answer yet, the job waits up to 15 seconds for it).
 
 **One crawl at a time still holds.** Jobs and `POST /v1/crawl` share the same slot in arrival order. A waiting job does not
 take one of the `CRAWL_MAX_QUEUED` places.
@@ -71,7 +72,7 @@ take one of the `CRAWL_MAX_QUEUED` places.
 
 **Damaged files.** A damaged journal line is ignored and its page fetched again. A job whose file or journal can't be read (also a
 link, pipe or file over 100 MB) is logged as `job_unreadable`, left in place and answered with 404; other jobs are not affected.
-A job that failed with `job_store_write_failed` could not save that failure, so it is tried again after the next restart.
+A job that failed with `job_store_write_failed` keeps what it had saved and is tried again after the next restart.
 
 **Files.** In `CRAWL_JOBS_DIR`, mode 0600: `<job_id>.job.json` (request, owner), `<job_id>.journal` and
 `<job_id>.result.json`. The first and last are written under a temporary name, flushed and renamed. The job file is on disk

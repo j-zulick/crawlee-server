@@ -465,7 +465,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const queue = await crawler.getRequestManager();
   // A resumed job marks its finished pages as handled, so a link to one of them is not fetched again.
   const done = new Set(past.slice(1).map(l => l.key));
-  if (done.size) await queue.addRequests([...done].map(key => Object.assign(new QueuedRequest({ url: key }), { handledAt: new Date().toISOString() })));
+  if (done.size) await queue.addRequests([...done].map(key => Object.assign(new QueuedRequest({ url: key, uniqueKey: key }), { handledAt: new Date().toISOString() })));
   let todo = [...seeds.slice(0, req.max_pages).map(u => [u, 0]), ...past.slice(1).flatMap(l => l.links)].filter(([u]) => !done.has(keyOf(u)));
   // Crawlee asks a host for its robots.txt before the page's own address check. In a new crawl the start URLs were checked
   // by then; after a restart the settings, DNS or journal may have changed, so every URL is checked before it is queued.
@@ -473,7 +473,13 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     const verdicts = new Map(); const allowed = []; const settled = new Set();
     for (const [u, depth] of todo) {
       const { protocol, username, password, host } = new URL(u); const origin = JSON.stringify([protocol, username, password, host]);
-      if (!verdicts.has(origin)) verdicts.set(origin, await checkUrl(u, policy).then(() => null, e => { if (e instanceof UrlRefused) return e.reason; throw e; }));
+      if (!verdicts.has(origin)) {
+        const check = () => checkUrl(u, policy).then(() => null, e => { if (e instanceof UrlRefused) return e.reason; throw e; });
+        let verdict = await check();
+        // Right after a reboot DNS can take a few seconds to answer. Without this wait every page left would be lost.
+        for (let i = 0; verdict === 'dns_failed' && i < 5; i++) { await new Promise(r => setTimeout(r, policy.dnsRetryMs ?? 3000)); verdict = await check(); }
+        verdicts.set(origin, verdict);
+      }
       if (!verdicts.get(origin)) { allowed.push([u, depth]); continue; }
       if (settled.has(keyOf(u))) continue;
       settled.add(keyOf(u));

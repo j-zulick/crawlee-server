@@ -15,6 +15,7 @@ const ID_RE = /^[0-9a-f]{48}$/;
 export const isJobId = id => typeof id === 'string' && ID_RE.test(id);
 const DAY_MS = 86_400_000;
 const MAX_STARTS_WITHOUT_PROGRESS = 3;
+const STORE_FAILED = 'job_store_write_failed';
 
 export function jobsPolicy(env = {}) {
   const dir = (env.CRAWL_JOBS_DIR || '').trim();
@@ -175,13 +176,17 @@ export class JobRunner {
         try { outcome = { result: await this.run(request, { clientId, journal }) }; } catch (e) { outcome = jobError(e); }
         await tail;
       }
-    } catch (e) { console.error('job_store_failed', id, e?.code || e?.name); outcome = { error: 'job_store_write_failed' }; }
+    } catch (e) { console.error('job_store_failed', id, e?.code || e?.name); outcome = { error: STORE_FAILED }; }
     await file?.close().catch(() => {});
     job.finishedAt = new Date().toISOString();
-    try {
-      await this.#put(id, 'result.json', { job_id: id, started_at: job.startedAt, finished_at: job.finishedAt, starts: job.starts, ...outcome });
-      await rm(this.#path(id, 'journal'), { force: true }).catch(() => {});
-    } catch (e) { console.error('job_result_write_failed', id, e?.code); outcome = { error: 'job_store_write_failed' }; job.unsaved = outcome; }
+    // A job that failed because its files could not be written keeps them: the next start tries it again.
+    if (outcome.error === STORE_FAILED) job.unsaved = outcome;
+    else {
+      try {
+        await this.#put(id, 'result.json', { job_id: id, started_at: job.startedAt, finished_at: job.finishedAt, starts: job.starts, ...outcome });
+        await rm(this.#path(id, 'journal'), { force: true }).catch(() => {});
+      } catch (e) { console.error('job_result_write_failed', id, e?.code); outcome = { error: STORE_FAILED }; job.unsaved = outcome; }
+    }
     job.status = outcome.error ? 'failed' : 'finished';
   }
 

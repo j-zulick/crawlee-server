@@ -3,6 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import dns from 'node:dns/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -311,7 +313,7 @@ async function doubledSite(t, n = 4) {
   const web = http.createServer((req, res) => {
     hits[req.url] = (hits[req.url] || 0) + 1; res.setHeader('content-type', 'text/html');
     if (req.url === '/robots.txt') return res.end('User-agent: *\nDisallow: /private/\n');
-    res.end(`<title>${req.url}</title><p>${'Some words. '.repeat(40)}</p>${menu}` + (req.url === '/' ? Array.from({ length: n }, (_, i) => `<a href="/item/${i}">pic</a><a href="/item/${i}">title</a>`).join('') : '<a href="/item/1">1</a>'));
+    res.end(`<title>${encodeURIComponent(req.url)}</title><p>${'Some words. '.repeat(40)}</p>${menu}` + (req.url === '/' ? Array.from({ length: n }, (_, i) => `<a href="/item/${i}">pic</a><a href="/item/${i}">title</a>`).join('') : '<a href="/item/1">1</a>'));
   }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
   return { base: `http://127.0.0.1:${web.address().port}`, hits };
 }
@@ -353,4 +355,34 @@ test('damaged or strange files hide only their own job and never block the serve
   for (const c of 'adef') assert.equal((await ended(ID(c))).status, 'finished', c);
   for (const c of 'bc9') assert.equal((await get(ID(c))).status, 404, c);
   assert.ok(!existsSync(file('e', 'journal')), 'a journal left next to a saved result is removed');
+});
+
+test('addresses that end in more than one slash are not mixed up after a cut', async t => {
+  const links = { '/': ['/cars//', '/a', '/cars/', '/b'], '/a': ['/cars//'], '/b': ['/cars//', '/cars//?page=2'] };
+  const web = http.createServer((req, res) => { res.setHeader('content-type', 'text/html'); res.end(req.url === '/robots.txt' ? 'User-agent: *\nAllow: /\n' : `<title>x</title><p>${'Some words. '.repeat(40)}</p>` + (links[req.url] ?? []).map(h => `<a href="${h}">x</a>`).join('')); }).listen(0, '127.0.0.1');
+  await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }); const body = { start_urls: [`http://127.0.0.1:${web.address().port}/`], mode: 'crawl', concurrency: 1 };
+  const urls = r => r.records.map(x => x.url).sort(); const whole = memoryJournal([]); const want = urls(await runCrawl(body, policy, { journal: whole }));
+  assert.equal(want.length, 6, want.join()); assert.equal(new Set(want).size, 6);
+  for (let n = 1; n <= whole.saved.length; n++) assert.deepEqual(urls(await runCrawl(body, policy, { journal: memoryJournal(whole.saved.slice(0, n)) })), want, `cut after ${n} lines`);
+});
+
+test('DNS that answers late after a restart is waited for', async t => {
+  let asked = 0; const real = dns.lookup; t.after(() => { dns.lookup = real; syncBuiltinESMExports(); });
+  dns.lookup = async (...a) => { if (a[0] === 'late.test' && ++asked < 3) throw Object.assign(Error('late'), { code: 'EAI_AGAIN' }); return a[0] === 'late.test' ? [{ address: '10.0.0.1', family: 4 }] : real(...a); }; syncBuiltinESMExports();
+  const out = await runCrawl({ start_urls: ['http://late.test/'], mode: 'crawl' }, { ...crawlPolicy({}), dnsRetryMs: 1 }, { journal: memoryJournal([{ seeds: ['http://late.test/'], fx: [], t: 1, r: 0 }]) });
+  assert.equal(asked, 3); assert.equal(out.failures[0].error, 'private_address', 'the answer that finally came is the one used');
+});
+
+test('a job whose files cannot be written keeps its progress and is tried again after a restart', async t => {
+  const dir = tempDir(t); const id = 'a'.repeat(48); const line = JSON.stringify({ key: 'http://a.test/', fx: [], links: [], t: 1, r: 1 });
+  writeFileSync(join(dir, id + '.job.json'), JSON.stringify({ job_id: id, crawl_id: 'c', client_id: clientIdFromToken(TOKEN), created_at: '2026-12-01T00:00:00.000Z', request: OK }));
+  writeFileSync(join(dir, id + '.journal'), line + '\n');
+  const block = join(dir, `.tmp-${id}.journal`); mkdirSync(block); writeFileSync(join(block, 'x'), '');   // the journal rewrite cannot open its temporary file
+  const first = await serve(t, { CRAWL_JOBS_DIR: dir }, async () => ({ status: 'ok' }));
+  const j = await first.ended(id); assert.equal(j.error, 'job_store_write_failed');
+  assert.equal(readFileSync(join(dir, id + '.journal'), 'utf8'), line + '\n'); assert.ok(!existsSync(join(dir, id + '.result.json')));
+  rmSync(block, { recursive: true }); let seen;
+  const second = await serve(t, { CRAWL_JOBS_DIR: dir }, async (_b, _p, { journal }) => { seen = journal.lines.length; return { status: 'ok' }; });
+  assert.equal((await second.ended(id)).status, 'finished'); assert.equal(seen, 1);
 });
