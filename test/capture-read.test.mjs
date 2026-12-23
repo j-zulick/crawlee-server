@@ -101,13 +101,15 @@ test('a body that no longer matches its hash gives 500 capture_corrupt without t
   assert.deepEqual(logged, ['capture_corrupt ' + m.capture_id]);
 });
 
-test('reads are rate limited per client', async t => {
+test('reads are rate limited per client, and the count starts again each clock minute', async t => {
   const { get } = await setup(t, { CRAWL_CAPTURE_READS_PER_MIN: '3' });
-  // The limit counts per clock minute: do not start in the last seconds of one.
-  const left = 60_000 - Date.now() % 60_000; if (left < 3_000) await new Promise(r => setTimeout(r, left + 50));
-  const codes = []; for (let i = 0; i < 5; i++) codes.push((await get('/v1/captures/' + 'a'.repeat(48))).status);
-  assert.deepEqual(codes.slice(0, 3), [404, 404, 404]);
-  assert.equal(codes[4], 429);
+  // The limit counts per clock minute, so the clock stands still here: on a real one the minute can turn between two reads.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1, 12, 0, 59, 999) });
+  const read = async () => (await get('/v1/captures/' + 'a'.repeat(48))).status;
+  const codes = []; for (let i = 0; i < 5; i++) codes.push(await read());
+  assert.deepEqual(codes, [404, 404, 404, 429, 429]);
+  t.mock.timers.tick(1);
+  assert.equal(await read(), 404);
 });
 
 test('reads work while a crawl runs and do not use the crawl slot', async t => {
