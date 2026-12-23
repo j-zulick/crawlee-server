@@ -63,3 +63,24 @@ Off unless `CRAWL_JOBS_DIR` is set. Job files hold the request, the results and 
 mode 0600 and only the client whose token made the job can read it; every other id gets the same 404. Job files are **not**
 signed: someone who can write to the directory can change a result or a queued request. Every address is still checked
 before it is fetched, so a changed request cannot reach a private address. Keep the volume private.
+
+## Known npm advisories without an in-range fix (checked 23 Dec 2026)
+
+`npm audit` reports 1 moderate and 15 high packages. They all trace back to two packages that `cheerio` brings in; the
+other entries are the packages above them. Nothing in the allowed version ranges fixes either one, so nothing was changed.
+
+| Package | Installed | Advisories | Fixed in | Why it is not in range |
+|---|---|---|---|---|
+| `css-what` | 6.2.2 | 3 moderate: [GHSA-4x64-245j-54h4](https://github.com/advisories/GHSA-4x64-245j-54h4), [GHSA-2xp8-p559-r942](https://github.com/advisories/GHSA-2xp8-p559-r942), [GHSA-9j36-46c5-8qff](https://github.com/advisories/GHSA-9j36-46c5-8qff) | 8.1.0 | `cheerio-select` 2.1.0 (latest) allows `^6.1.0`; 6.2.2 is the last 6.x |
+| `domutils` | 3.2.2 | 2 high: [GHSA-42h4-gpjh-8xhf](https://github.com/advisories/GHSA-42h4-gpjh-8xhf), [GHSA-67qx-9g9r-35qr](https://github.com/advisories/GHSA-67qx-9g9r-35qr); 4 moderate: [GHSA-qx47-vpjg-465w](https://github.com/advisories/GHSA-qx47-vpjg-465w), [GHSA-f3vc-4w2g-4762](https://github.com/advisories/GHSA-f3vc-4w2g-4762), [GHSA-5pwf-qwq7-cwxj](https://github.com/advisories/GHSA-5pwf-qwq7-cwxj), [GHSA-pvqx-4ghw-x6gp](https://github.com/advisories/GHSA-pvqx-4ghw-x6gp) | after 4.0.2 (4.1.2 tested) | `cheerio` 1.2.0 (latest) allows `^3.2.2`; 3.2.2 is the last 3.x |
+
+- **Forcing the versions with npm overrides:** `domutils` 4.1.2 breaks `cheerio` (37 of 93 tests fail with
+  `adapter.isTag is not a function`). `css-what` 8.1.0 passes the 89 tests that run without Chromium, but it is two majors
+  outside the range `cheerio-select` declares.
+- **`css-what`:** it parses selectors, not pages. Selectors come only from callers holding the bearer token, and each is
+  under 300 characters.
+- **`domutils`:** it works on crawled pages, so a hostile page can reach it. The excessive-CPU advisories were not tested
+  here. A related limit: in a local crawl, a page of 10,000 nested elements failed with `Maximum call stack size
+  exceeded` and the rest of the crawl finished. That overflow comes from `domhandler`'s clone step, so updating
+  `domutils` alone would not remove it.
+- **Recheck** when `cheerio` or `cheerio-select` publishes a new release.
