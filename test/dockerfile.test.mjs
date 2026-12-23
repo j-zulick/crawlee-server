@@ -1,5 +1,6 @@
 // The image builds run tests in Dockerfile RUN steps. A failing test must fail the build, so each such step has to pass
-// the test's exit code on. The steps run here in a shell where node, cd, cp and rm are stubs: nothing is built or deleted.
+// the test's exit code on. The steps run here in a shell where node, cd, cp and rm are stubs
+// and PATH is empty, so nothing is built or deleted. Keep absolute command paths (/bin/rm) out of those steps: they would run.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -13,8 +14,8 @@ const testSteps = () => readFileSync(file, 'utf8').replace(/\\\n/g, ' ').split('
 
 function exitCode(step, nodeExit, arch) {
   const stubs = `node() { return ${nodeExit}; }; cd() { :; }; cp() { :; }; rm() { :; }; `;
-  const r = spawnSync('/bin/sh', ['-c', stubs + step], { env: arch === undefined ? {} : { TARGETARCH: arch }, encoding: 'utf8' });
-  assert.equal(r.stderr, ''); // a command that is neither a stub nor a builtin would show up here
+  const r = spawnSync('/bin/sh', ['-c', stubs + step], { env: { PATH: '/nonexistent', ...(arch === undefined ? {} : { TARGETARCH: arch }) }, encoding: 'utf8' });
+  assert.equal(r.stderr, ''); // any other command is not found and shows up here
   return r.status;
 }
 

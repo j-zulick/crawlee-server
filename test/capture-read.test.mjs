@@ -104,10 +104,12 @@ test('a body that no longer matches its hash gives 500 capture_corrupt without t
 test('reads are rate limited per client, and the count starts again each clock minute', async t => {
   const { get } = await setup(t, { CRAWL_CAPTURE_READS_PER_MIN: '3' });
   // The limit counts per clock minute, so the clock stands still here: on a real one the minute can turn between two reads.
-  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1, 12, 0, 59, 999) });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1, 12, 0, 0) });
   const read = async () => (await get('/v1/captures/' + 'a'.repeat(48))).status;
   const codes = []; for (let i = 0; i < 5; i++) codes.push(await read());
   assert.deepEqual(codes, [404, 404, 404, 429, 429]);
+  t.mock.timers.tick(59_999);
+  assert.equal(await read(), 429);
   t.mock.timers.tick(1);
   assert.equal(await read(), 404);
 });
