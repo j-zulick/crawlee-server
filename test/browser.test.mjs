@@ -247,3 +247,14 @@ test('browser crawl: capture stores the rendered HTML with SHA-256, device, user
   assert.equal(meta.device, 'tablet'); assert.equal(meta.user_agent, devices[DEVICES.tablet].userAgent);
   assert.equal(meta.content_type, 'text/html; charset=utf-8'); assert.equal(meta.url, f.base + '/js/item/2');
 });
+
+test('browser crawl: a job cut off after any page continues from its journal with the same records', { skip }, async t => {
+  const f = await fixture(t); const policy = crawlPolicy(env());
+  const body = { start_urls: [f.base + '/js/list'], mode: 'crawl', profile: 'vehicle', include_patterns: [f.base + '/js/item/*'], render: 'browser', max_pages: 10, max_depth: 1 };
+  const journal = lines => { const j = { crawlId: 'job-1', lines, saved: [...lines], append: async l => { j.saved.push(l); }, replace: async ls => { j.saved = [...ls]; } }; return j; };
+  const whole = journal([]); const want = await runCrawl(body, policy, { journal: whole });
+  assert.equal(want.records.length, 3, JSON.stringify(want)); assert.equal(whole.saved.length, 5);   // the start list, the list page, 3 items
+  const again = await runCrawl(body, policy, { journal: journal(JSON.parse(JSON.stringify(whole.saved.slice(0, 3)))) });
+  const vins = r => r.records.map(x => x.vin).sort();
+  assert.deepEqual(vins(again), vins(want)); assert.equal(again.browser.pages_rendered, want.browser.pages_rendered); assert.equal(again.stats.pages_fetched, want.stats.pages_fetched);
+});

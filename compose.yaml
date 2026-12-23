@@ -1,7 +1,7 @@
 # Example deployment. Create the token first:  umask 077; openssl rand -hex 32 > crawl.token
 services:
   crawlee-server:
-    image: ghcr.io/j-zulick/crawlee-server:${CRAWLEE_SERVER_VERSION:-2.4.1}
+    image: ghcr.io/j-zulick/crawlee-server:${CRAWLEE_SERVER_VERSION:-2.5.0}
     container_name: crawlee-server
     restart: unless-stopped
     ports:
@@ -21,11 +21,14 @@ services:
       CRAWL_CAPTURE_MAX_TOTAL_BYTES: "1073741824"
       CRAWL_CAPTURE_TTL_DAYS: "30"
       CRAWL_CAPTURE_READS_PER_MIN: "60"
+      # Jobs that survive a restart (POST /v1/jobs, docs/JOBS.md). Off unless this is set; uncomment the volume too.
+      # CRAWL_JOBS_DIR: /var/lib/crawlee-jobs
     volumes:
       - ./crawl.token:/run/secrets/crawl.token:ro
       # - ./firecrawl.key:/run/secrets/firecrawl.key:ro
-      # The only writable path besides /tmp. Holds raw third-party page content: keep it private, never commit it.
+      # Writable, like /tmp. Holds raw third-party page content: keep it private, never commit it.
       - crawlee-captures:/var/lib/crawlee-captures
+      # - crawlee-jobs:/var/lib/crawlee-jobs
     read_only: true
     tmpfs: ["/tmp:size=256m"]
     cap_drop: [ALL]
@@ -42,7 +45,7 @@ services:
   # Chromium needs more room than the light image: 2 GB memory, 1 GB shared memory, an init process to reap its children.
   crawlee-server-browser:
     profiles: ["browser"]
-    image: ghcr.io/j-zulick/crawlee-server:${CRAWLEE_SERVER_VERSION:-2.4.1}-browser
+    image: ghcr.io/j-zulick/crawlee-server:${CRAWLEE_SERVER_VERSION:-2.5.0}-browser
     container_name: crawlee-server-browser
     restart: unless-stopped
     init: true
@@ -74,3 +77,4 @@ services:
 volumes:
   crawlee-captures:
   crawlee-captures-browser:
+  # crawlee-jobs:

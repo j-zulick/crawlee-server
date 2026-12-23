@@ -48,7 +48,7 @@ and needs no new secret.
   unknown id.
 - Rotating the token makes every older capture unreadable (new `client_id`, new MAC key) until the TTL sweep removes it
   (see docs/CAPTURE.md).
-- The MAC key comes from the shared token in 2.2.0. A per-client or separate key is a 2.4.0 question.
+- The MAC key comes from the shared token in 2.2.0. A per-client or separate key is open until there are per-client tokens.
 
 **Ownership.** Only the client whose token made the crawl can read a capture. Unknown, expired and other-client ids
 return the same 404. Ids are 192 random bits and there is no listing endpoint. Captured content is never logged or put
@@ -56,6 +56,13 @@ in `/healthz`.
 
 These properties are tested in `test/captures.security.test.mjs`; weakening the hash check, the MAC check or the
 ownership check makes tests fail.
+
+## Durable jobs
+
+Off unless `CRAWL_JOBS_DIR` is set. Job files hold the request, the results and the owning `client_id`, never the token. They are
+mode 0600 and only the client whose token made the job can read it; every other id gets the same 404. Job files are **not**
+signed: someone who can write to the directory can change a result or a queued request. Every address is still checked
+before it is fetched, so a changed request cannot reach a private address. Keep the volume private.
 
 ## Known npm advisories without an in-range fix (checked 23 Dec 2026)
 

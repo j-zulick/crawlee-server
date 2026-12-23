@@ -2,7 +2,7 @@
 // MAC or the ownership check is weakened. Offline; synthetic pages and the fixture site only; temp dirs removed after.
 //
 // 2.2.0 has one shared token, so a second "client" is a second server (a different token) over the same capture
-// directory: its client_id differs, which is exactly what per-client tokens will give in 2.4.0.
+// directory: its client_id differs, which is exactly what per-client tokens would give.
 import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';

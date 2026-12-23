@@ -1,6 +1,9 @@
-// One bounded crawl = one fresh in-memory Crawlee storage. No disk state, no shared queue.
+// One bounded crawl = one fresh in-memory Crawlee storage. No disk state, no shared queue. A job (src/jobs.mjs) passes a
+// `journal`; each finished page is then written to it, and a restarted job replays it and continues (docs/JOBS.md).
 import { CheerioCrawler, Configuration, MemoryStorageBackend, ProxyConfiguration, log, LogLevel } from '@crawlee/cheerio';
 import { ImpitHttpClient } from '@crawlee/impit-client';
+import { Request as QueuedRequest } from '@crawlee/core';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { checkUrl, UrlRefused } from './ssrf.mjs';
 import { load } from 'cheerio';
@@ -113,13 +116,44 @@ function crawlHttpClient(policy) {
   };
 }
 
-export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fetcher = fetch, firecrawlFetcher = fetch, clientId = null } = {}) {
+// Throws UrlRefused, listing every refused start URL, when any of them fails the address guard.
+export async function checkStarts(startUrls, policy) {
+  const refused = [];
+  for (const u of startUrls) { try { await checkUrl(u, policy); } catch (e) { if (!(e instanceof UrlRefused)) throw e; refused.push({ url: u, reason: e.reason }); } }
+  if (refused.length) throw Object.assign(new UrlRefused(refused[0].reason), { refused });
+}
+
+const keyOf = url => new QueuedRequest({ url }).uniqueKey;
+
+// Journal lines (docs/JOBS.md): one { seeds, fx, t } once discovery is done, then one { key, fx, links, t, r } per
+// finished page. Drops what cannot be replayed: damaged lines, and a page recorded as a duplicate of a listing whose own
+// page never finished. Dropped pages are fetched again.
+const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
+const isName = v => typeof v === 'string' && !(v in Object.prototype);
+const FX = {
+  add: (group, name, n) => ['run', 'skipped', 'firecrawl', 'browser', 'capture'].includes(group) && isName(name) && Number.isFinite(n),
+  failure: isObject, refused: isObject, render_failed: f => isObject(f) && typeof f.outcome === 'string',
+  not_stored: (reason, url) => isName(reason) && typeof url === 'string',
+  record: (rec, key) => isObject(rec) && (key === null || (typeof key === 'string' && Array.isArray(rec.duplicate_urls))),
+  duplicate: (key, url) => typeof key === 'string' && typeof url === 'string',
+};
+const replayable = l => Array.isArray(l?.fx) && l.fx.every(e => Array.isArray(e) && Object.hasOwn(FX, e[0]) && FX[e[0]](...e.slice(1)));
+export function usableLines(lines) {
+  const seeds = lines.find(l => Array.isArray(l?.seeds) && l.seeds.every(u => URL.canParse(u)) && replayable(l));
+  if (!seeds) return [];
+  const pages = lines.filter(l => typeof l?.key === 'string' && URL.canParse(l.key) && replayable(l) && Array.isArray(l.links) && l.links.every(x => Array.isArray(x) && URL.canParse(x[0]) && Number.isInteger(x[1])));
+  const listings = new Set(pages.flatMap(l => l.fx.filter(e => e[0] === 'record' && e[2]).map(e => e[2])));
+  return [seeds, ...pages.filter(l => l.fx.every(e => e[0] !== 'duplicate' || listings.has(e[1])))];
+}
+
+export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fetcher = fetch, firecrawlFetcher = fetch, clientId = null, journal = null } = {}) {
   const req = validateRequest(reqBody, policy);
-  const started = Date.now();
-  const id = randomUUID();
-  const refusedStarts = [];
-  for (const u of req.start_urls) { try { await checkUrl(u, policy); } catch (e) { if (!(e instanceof UrlRefused)) throw e; refusedStarts.push({ url: u, reason: e.reason }); } }
-  if (refusedStarts.length) throw Object.assign(new UrlRefused(refusedStarts[0].reason), { refused: refusedStarts });
+  const past = usableLines(journal?.lines ?? []);
+  const resumed = past.length > 0;
+  const started = Date.now() - Math.max(0, ...past.map(l => l.t || 0));  // a resumed job keeps the time it already used
+  const id = journal?.crawlId ?? randomUUID();
+  // A resumed job passed this check when it started; every page is checked again before it is fetched.
+  if (!resumed) await checkStarts(req.start_urls, policy);
   const hosts = new Set(req.start_urls.map(u => new URL(u).hostname.toLowerCase()));
   const include = req.include.map(globToRe); const exclude = req.exclude.map(globToRe);
   const onSite = u => hosts.has(new URL(u).hostname.toLowerCase());
@@ -127,19 +161,72 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const isDetail = u => !include.length || include.some(r => r.test(u));
 
   const records = []; const failures = []; const refused = []; const byKey = new Map();
-  const skippedCounts = {}; let pages = 0; let duplicates = 0; let stoppedReason = null;
+  const skippedCounts = {}; const run = { pages: 0, duplicates: 0 }; let stoppedReason = null;
   const fc = new Firecrawl(policy.firecrawl, { fetcher: firecrawlFetcher });
   const fcStats = { rendered: 0, fallback_after_http_failure: 0, failures: [], budget_skips: 0, map_urls: 0 };
+  const bStats = { rendered: 0, blocked_requests: 0, blocked_websockets: 0, refused_pages: 0 };
+  const cap = { problem: null, stored: 0, notStored: {} };
+
+  // Everything a page adds to the report goes through note(), so a journal can hold it and replay it with the same code.
+  const counters = { run, skipped: skippedCounts, firecrawl: fcStats, browser: bStats, capture: cap };
+  const apply = {
+    add: (group, name, n) => { counters[group][name] = (counters[group][name] || 0) + n; },
+    failure: f => failures.push(f),
+    refused: f => refused.push(f),
+    render_failed: f => fcStats.failures.push(f),
+    not_stored: (reason, url) => (cap.notStored[reason] ??= []).push(url),
+    record: (rec, key) => { records.push(rec); if (key) byKey.set(key, rec); },
+    duplicate: (key, url) => { run.duplicates++; byKey.get(key).duplicate_urls.push(url); },
+  };
+  // What the page being handled has added so far. `links` maps each link it queued to { url, times }: Crawlee refuses links
+  // one by one (page limit, robots.txt), and only links it accepted at least once belong in the journal.
+  const current = new AsyncLocalStorage();
+  const newPage = () => ({ fx: [], links: new Map() });
+  const depths = new Map(past.flatMap(l => l.links ?? []).map(([u, d]) => [keyOf(u), d]));   // the depth each link was first queued at
+  const savedLinks = new Set(depths.keys());
+  const note = (type, ...args) => { apply[type](...args); current.getStore()?.fx.push([type, ...args]); };
+  const queued = (url, depth) => {
+    if (!journal) return;
+    const key = keyOf(url); const { links } = current.getStore();
+    if (!depths.has(key)) depths.set(key, depth);
+    if (links.has(key)) links.get(key).times++; else links.set(key, { url, times: 1 });
+  };
+  let runStarted = null; const ranBefore = Math.max(0, ...past.map(l => l.r || 0));
+  const save = async (line, store) => {
+    if (!journal) return;
+    // A record is saved without its duplicate URLs: each duplicate's own page adds its URL again on replay.
+    const fx = store.fx.map(e => (e[0] === 'record' && e[1].duplicate_urls ? ['record', { ...e[1], duplicate_urls: [] }, e[2]] : e));
+    await journal.append({ ...line, fx, t: Date.now() - started, r: ranBefore + (runStarted ? Date.now() - runStarted : 0) });
+  };
+  // Handlers run inside perPage(). What a failed attempt added stays with the page until it finishes, as in the report.
+  const open = new Map();
+  const perPage = handler => async (ctx, ...rest) => {
+    if (!journal) return handler(ctx, ...rest);
+    const key = ctx.request.uniqueKey;
+    if (!open.has(key)) open.set(key, newPage());
+    const store = open.get(key);
+    await current.run(store, () => handler(ctx, ...rest));
+    open.delete(key);
+    // A link already in a saved line is not saved again, or every page would repeat the site's menu.
+    const links = [...store.links].filter(([k, l]) => l.times > 0 && !savedLinks.has(k)).map(([k, l]) => [l.url, depths.get(k)]);
+    await save({ key, links }, store);
+    if (store.fx.every(e => e[0] !== 'duplicate')) for (const [u] of links) savedLinks.add(keyOf(u));   // a duplicate's line can be dropped
+  };
+  // Replay: a duplicate can be saved before the listing it repeats, so duplicates go last. Replayed on copies, because a
+  // duplicate adds its URL to the record and the journal must keep the record without it.
+  const replay = structuredClone(past.flatMap(l => l.fx));
+  for (const [type, ...args] of [...replay.filter(e => e[0] !== 'duplicate'), ...replay.filter(e => e[0] === 'duplicate')]) apply[type](...args);
+  if (resumed) await journal.replace(past);
 
   // Fetch one page through Firecrawl's browser. Returns { $, finalUrl } or null (and records why).
   const render = async url => {
-    if (fcStats.rendered + fcStats.failures.length >= policy.firecrawl.maxRendersPerCrawl) { fcStats.budget_skips++; return null; }
+    if (fcStats.rendered + fcStats.failures.length >= policy.firecrawl.maxRendersPerCrawl) { note('add', 'firecrawl', 'budget_skips', 1); return null; }
     const r = await fc.scrapeHtml(url);
-    if (!r.ok) { fcStats.failures.push({ url, outcome: r.outcome }); return null; }
+    if (!r.ok) { note('render_failed', { url, outcome: r.outcome }); return null; }
     let finalUrl = r.final_url || url;
-    try { await checkUrl(finalUrl, policy); } catch (e) { refused.push({ url: finalUrl, reason: e instanceof UrlRefused ? e.reason : 'invalid_url' }); return null; }
-    if (!onSite(finalUrl)) { refused.push({ url: finalUrl, reason: 'redirected_off_site' }); return null; }
-    fcStats.rendered++;
+    try { await checkUrl(finalUrl, policy); } catch (e) { note('refused', { url: finalUrl, reason: e instanceof UrlRefused ? e.reason : 'invalid_url' }); return null; }
+    if (!onSite(finalUrl)) { note('refused', { url: finalUrl, reason: 'redirected_off_site' }); return null; }
+    note('add', 'firecrawl', 'rendered', 1);
     // The rendered HTML that extraction uses is what gets captured (as UTF-8), marked as rendered.
     const source = req.capture ? { bytes: Buffer.from(r.html, 'utf8'), url: finalUrl, requested_url: url, fetched_at: new Date(), http_status: r.status_code, content_type: 'text/html; charset=utf-8', rendered: true } : null;
     return { $: load(r.html), finalUrl, source };
@@ -150,12 +237,11 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     return [...out];
   };
   // Captures are stored for pages that yield a record. Problems never fail the crawl; they become limitations.
-  const cap = { problem: null, stored: 0, notStored: {} };
   const store = req.capture ? storeFor(policy.capture) : null;
-  if (store) cap.problem = await store.problem();
+  if (store) cap.problem = await store.problem() ?? (cap.notStored.write_failed || cap.notStored.unavailable ? 'capture_write_failed' : null);
   const capture = async (source, via, recovered) => {
     if (!store || !source) return {};
-    const miss = reason => { (cap.notStored[reason] ??= []).push(source.url); return {}; };
+    const miss = reason => { note('not_stored', reason, source.url); return {}; };
     if (cap.problem) return miss('unavailable');
     const w = await store.write(source.bytes, {
       url: source.url, requested_url: source.requested_url, fetched_at: source.fetched_at.toISOString(), http_status: source.http_status,
@@ -163,7 +249,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       ...(source.device ? { device: source.device, user_agent: source.user_agent } : {}),
     });
     if (!w.ok) { if (w.reason === 'write_failed') cap.problem = 'capture_write_failed'; return miss(w.reason); }
-    cap.stored++;
+    note('add', 'capture', 'stored', 1);
     return { capture_id: w.meta.capture_id, sha256: w.meta.sha256, fetched_at: w.meta.fetched_at };
   };
   // Extraction shared by both fetch paths; `via` records how the page was fetched.
@@ -173,11 +259,11 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       const rec = extractVehicle($, finalUrl, { selectors: req.selectors });
       if (req.listings_only && !looksLikeListing(rec)) return;
       const key = rec.vin || finalUrl;
-      if (byKey.has(key)) { duplicates++; byKey.get(key).duplicate_urls.push(finalUrl); return; }
-      const out = { ...rec, fetched_via: via, ...(via === 'browser' ? { device: req.device } : {}), duplicate_urls: [] }; byKey.set(key, out); records.push(out);
+      if (byKey.has(key)) { note('duplicate', key, finalUrl); return; }
+      const out = { ...rec, fetched_via: via, ...(via === 'browser' ? { device: req.device } : {}), duplicate_urls: [] }; note('record', out, key);
       Object.assign(out, await capture(source, via, recovered));
     } else {
-      const out = { ...extractGeneric($, finalUrl, { fields: req.selectors }), fetched_via: via, ...(via === 'browser' ? { device: req.device } : {}) }; records.push(out);
+      const out = { ...extractGeneric($, finalUrl, { fields: req.selectors }), fetched_via: via, ...(via === 'browser' ? { device: req.device } : {}) }; note('record', out, null);
       Object.assign(out, await capture(source, via, recovered));
     }
   };
@@ -193,36 +279,54 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
 
   const configuration = new Configuration({ persistStorage: false, purgeOnStart: true, availableMemoryRatio: 0.5 });
   const storage = { configuration, storageBackend: new MemoryStorageBackend() };
-  const onSkippedRequest = ({ request, reason }) => {
-    if (['filters', 'depth', 'limit', 'enqueueLimit'].includes(reason)) {
-      skippedCounts[reason] = (skippedCounts[reason] || 0) + 1;
-    } else {
-      refused.push({ url: request.url, reason: 'skipped_' + reason });
+  const onSkippedRequest = async ({ request, reason }) => {
+    const count = () => {
+      if (['filters', 'depth', 'limit', 'enqueueLimit'].includes(reason)) note('add', 'skipped', reason, 1);
+      else note('refused', { url: request.url, reason: 'skipped_' + reason });
+    };
+    const store = current.getStore();
+    if (store) {
+      const link = store.links.get(keyOf(request.url));
+      if (link) link.times = reason === 'limit' ? link.times - 1 : 0;
+      return count();
     }
+    // Outside a page handler: a queued page that robots.txt disallows. It is settled here and never reaches a handler.
+    const own = newPage();
+    current.run(own, count);
+    await save({ key: request.uniqueKey ?? keyOf(request.url), skipped: true, links: [] }, own);
   };
+  // Crawlee counts pages per run, so a resumed job gets what is left. Pages skipped by robots.txt never counted.
+  const pagesLeft = req.max_pages - new Set(past.slice(1).filter(l => !l.skipped).map(l => l.key)).size;
   let seeds = req.start_urls;
   let mapFellBackToStarts = false;
-  if (req.mode === 'sitemap') {
-    const fromMap = [];
-    for (const s of req.start_urls) fromMap.push(...await sitemapUrls(s, policy, req.max_pages, fetcher).catch(e => { failures.push({ url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' }); return []; }));
-    seeds = fromMap.filter(u => wanted(u) && isDetail(u));
-    if (!seeds.length) seeds = req.start_urls;
-  } else if (req.mode === 'map') {
-    const found = [];
-    for (const s of req.start_urls) {
-      const r = await fc.map(s, { limit: Math.min(req.max_pages * 4, 1000) });
-      if (r.ok) found.push(...r.links); else fcStats.failures.push({ url: s, outcome: 'map_' + r.outcome });
+  const discover = async () => {
+    if (req.mode === 'sitemap') {
+      const fromMap = [];
+      for (const s of req.start_urls) fromMap.push(...await sitemapUrls(s, policy, req.max_pages, fetcher).catch(e => { note('failure', { url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' }); return []; }));
+      seeds = fromMap.filter(u => wanted(u) && isDetail(u));
+      if (!seeds.length) seeds = req.start_urls;
+    } else if (req.mode === 'map') {
+      const found = [];
+      for (const s of req.start_urls) {
+        const r = await fc.map(s, { limit: Math.min(req.max_pages * 4, 1000) });
+        if (r.ok) found.push(...r.links); else note('render_failed', { url: s, outcome: 'map_' + r.outcome });
+      }
+      note('add', 'firecrawl', 'map_urls', found.length);
+      seeds = [...new Set(found)].filter(u => wanted(u) && isDetail(u));
+      if (!seeds.length) {
+        seeds = req.start_urls;
+        mapFellBackToStarts = true;
+      }
     }
-    fcStats.map_urls = found.length;
-    seeds = [...new Set(found)].filter(u => wanted(u) && isDetail(u));
-    if (!seeds.length) {
-      seeds = req.start_urls;
-      mapFellBackToStarts = true;
-    }
+  };
+  if (resumed) { seeds = past[0].seeds; mapFellBackToStarts = !!past[0].starts; }
+  else {
+    const found = newPage();
+    await current.run(found, discover);
+    await save({ seeds: seeds.slice(0, req.max_pages), starts: mapFellBackToStarts }, found);
   }
 
   // render=browser: the same queue, limits, robots.txt and extraction, fetched by Chromium as the chosen device.
-  const bStats = { rendered: 0, blocked_requests: 0, blocked_websockets: 0, refused_pages: 0 };
   let userAgent = null; let guardProxy = null;
   const browserCrawler = async () => {
     guardProxy = new GuardProxy(policy);
@@ -232,7 +336,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     return new kit.PlaywrightCrawler({
       ...kit.crawlerOptions,
       ...storage,
-      maxRequestsPerCrawl: req.max_pages,
+      maxRequestsPerCrawl: Math.max(1, pagesLeft),
       maxConcurrency: Math.min(req.concurrency, policy.browser.maxConcurrency),
       maxRequestRetries: 1,
       requestHandlerTimeoutSecs: policy.browser.navigationTimeoutSecs + 30,
@@ -245,46 +349,47 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         const guard = new PageGuard(policy); guards.set(page, guard); await guard.attach(page);
         gotoOptions.waitUntil = 'load';
       }],
-      async requestHandler({ request, page, response, addRequests }) {
+      requestHandler: perPage(async ({ request, page, response, addRequests }) => {
         const guard = guards.get(page);
         if (policy.browser.settleMs) await page.waitForLoadState('networkidle', { timeout: policy.browser.settleMs }).catch(() => {});
-        bStats.blocked_requests += guard.blocked.length; bStats.blocked_websockets += guard.websockets;
+        note('add', 'browser', 'blocked_requests', guard.blocked.length); note('add', 'browser', 'blocked_websockets', guard.websockets);
         const verdict = await guard.verify(page, response);
-        if (!verdict.ok) { bStats.refused_pages++; refused.push({ url: request.url, reason: verdict.reason }); return; }
+        if (!verdict.ok) { note('add', 'browser', 'refused_pages', 1); note('refused', { url: request.url, reason: verdict.reason }); return; }
         const finalUrl = page.url();
         const depth = request.userData.depth ?? 0;
-        if (!onSite(finalUrl)) { refused.push({ url: finalUrl, reason: 'redirected_off_site' }); return; }
-        if (depth > 0 && !wanted(finalUrl)) { refused.push({ url: finalUrl, reason: 'excluded_after_redirect' }); return; }
+        if (!onSite(finalUrl)) { note('refused', { url: finalUrl, reason: 'redirected_off_site' }); return; }
+        if (depth > 0 && !wanted(finalUrl)) { note('refused', { url: finalUrl, reason: 'excluded_after_redirect' }); return; }
         const status = response?.status() ?? null;
         const type = String(response?.headers()?.['content-type'] || '');
-        if (status >= 400) { failures.push({ url: finalUrl, error: `http_${status}` }); return; }
-        if (type && !/html|xml/i.test(type)) { failures.push({ url: finalUrl, error: 'non_html' }); return; }
+        if (status >= 400) { note('failure', { url: finalUrl, error: `http_${status}` }); return; }
+        if (type && !/html|xml/i.test(type)) { note('failure', { url: finalUrl, error: 'non_html' }); return; }
         const html = await page.content();
-        pages++; bStats.rendered++;
+        note('add', 'run', 'pages', 1); note('add', 'browser', 'rendered', 1);
         const $ = load(html);
         // The rendered DOM that extraction uses is what gets captured (as UTF-8), with the device and user agent.
         const source = req.capture ? { bytes: Buffer.from(html, 'utf8'), url: finalUrl, requested_url: request.url, fetched_at: new Date(), http_status: status, content_type: 'text/html; charset=utf-8', rendered: true, device: req.device, user_agent: userAgent } : null;
         if (req.mode === 'crawl' && depth < req.max_depth) {
           const urls = linksFrom($, finalUrl);
+          for (const u of urls) queued(u, depth + 1);
           if (urls.length) await addRequests(urls, { userData: { depth: depth + 1 } });
         }
         await emit($, finalUrl, 'browser', source);
-      },
-      async failedRequestHandler({ request }, error) {
-        if (error instanceof UrlRefused) { failures.push({ url: request.url, error: error.reason }); return; }
+      }),
+      failedRequestHandler: perPage(async ({ request }, error) => {
+        if (error instanceof UrlRefused) { note('failure', { url: request.url, error: error.reason }); return; }
         // The guard proxy refused a connection while this page loaded (a redirect to a private address, for example).
         const since = request.userData.guardFrom ?? 0;
         if (guardProxy?.blocked.some(b => b.at >= since) && /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY|ERR_EMPTY_RESPONSE|ERR_INVALID_RESPONSE|ERR_HTTP_RESPONSE_CODE_FAILURE|403/.test(String(error?.message))) {
-          bStats.refused_pages++; refused.push({ url: request.url, reason: 'non_public_hop' }); return;
+          note('add', 'browser', 'refused_pages', 1); note('refused', { url: request.url, reason: 'non_public_hop' }); return;
         }
-        failures.push({ url: request.url, error: String(error?.message || error).split('\n')[0].slice(0, 160) });
-      },
+        note('failure', { url: request.url, error: String(error?.message || error).split('\n')[0].slice(0, 160) });
+      }),
     });
   };
 
   const crawler = req.render === 'browser' ? await browserCrawler() : new CheerioCrawler({
     ...storage,
-    maxRequestsPerCrawl: req.max_pages,
+    maxRequestsPerCrawl: Math.max(1, pagesLeft),
     maxConcurrency: req.concurrency,
     maxRequestRetries: 1,
     requestHandlerTimeoutSecs: 30,
@@ -299,22 +404,22 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       request.headers['user-agent'] = policy.userAgent;
     }],
     postNavigationHooks: store ? [captureResponse(policy.capture.maxBytes)] : [],
-    async requestHandler({ request, $, response, contentType, raw, enqueueLinks, addRequests }) {
+    requestHandler: perPage(async ({ request, $, response, contentType, raw, enqueueLinks, addRequests }) => {
       const finalUrl = request.loadedUrl || request.url;
       if (finalUrl !== request.url) await checkUrl(finalUrl, policy);
       const depth = request.userData.depth ?? 0;
-      if (!onSite(finalUrl)) { refused.push({ url: finalUrl, reason: 'redirected_off_site' }); return; }
-      if (depth > 0 && !wanted(finalUrl)) { refused.push({ url: finalUrl, reason: 'excluded_after_redirect' }); return; }
+      if (!onSite(finalUrl)) { note('refused', { url: finalUrl, reason: 'redirected_off_site' }); return; }
+      if (depth > 0 && !wanted(finalUrl)) { note('refused', { url: finalUrl, reason: 'excluded_after_redirect' }); return; }
       // Crawlee 4 also creates a Cheerio $ for JSON. Only extract HTML and XML.
       if (!['text/html', 'application/xhtml+xml', 'text/xml', 'application/xml'].includes(contentType.type)) {
         const status = response?.status;
-        failures.push({ url: finalUrl, error: status >= 400 ? `http_${status}` : 'non_html' });
+        note('failure', { url: finalUrl, error: status >= 400 ? `http_${status}` : 'non_html' });
         return;
       }
-      pages++;
+      note('add', 'run', 'pages', 1);
       let page$ = $, pageUrl = finalUrl, via = 'http', source = null;
       if (req.capture && raw) {
-        if (raw.over) (cap.notStored.too_large ??= []).push(finalUrl);
+        if (raw.over) note('not_stored', 'too_large', finalUrl);
         else source = { bytes: Buffer.concat(raw.chunks), url: finalUrl, requested_url: request.url, fetched_at: raw.finishedAt || new Date(), http_status: response.status, content_type: response.headers.get('content-type') || null, rendered: false };
       }
       if (needsRender($, finalUrl)) {
@@ -325,40 +430,75 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         if (via === 'http') {
           await enqueueLinks({
             selector: req.link_selector, strategy: 'same-hostname',
-            transformRequestFunction: r => (wanted(r.url) ? { ...r, userData: { depth: depth + 1 } } : false),
+            transformRequestFunction: r => { if (!wanted(r.url)) return false; queued(r.url, depth + 1); return { ...r, userData: { depth: depth + 1 } }; },
           });
         } else {
           const urls = linksFrom(page$, pageUrl);
+          for (const u of urls) queued(u, depth + 1);
           if (urls.length) await addRequests(urls, { userData: { depth: depth + 1 } });
         }
       }
       await emit(page$, pageUrl, via, source);
-    },
-    async failedRequestHandler({ request }, error) {
+    }),
+    failedRequestHandler: perPage(async ({ request }, error) => {
       const reason = error instanceof UrlRefused ? error.reason : String(error?.message || error).slice(0, 160);
       // Plain HTTP failed (blocked, 403, timeout): try the same URL through Firecrawl before giving up.
       if (!(error instanceof UrlRefused) && req.render !== 'never') {
         const r = await render(request.url);
         if (r) {
-          fcStats.fallback_after_http_failure++; pages++;
+          note('add', 'firecrawl', 'fallback_after_http_failure', 1); note('add', 'run', 'pages', 1);
           const depth = request.userData.depth ?? 0;
           if (req.mode === 'crawl' && depth < req.max_depth) {
             const urls = linksFrom(r.$, r.finalUrl);
+            for (const u of urls) queued(u, depth + 1);
             if (urls.length) await queue.addRequests(urls.map(u => ({ url: u, userData: { depth: depth + 1 } })));
           }
           await emit(r.$, r.finalUrl, 'firecrawl', r.source, true);
           return;
         }
       }
-      failures.push({ url: request.url, error: reason });
-    },
+      note('failure', { url: request.url, error: reason });
+    }),
   });
 
   // Open the queue inside the crawler's isolated storage and event configuration.
   const queue = await crawler.getRequestManager();
-  await queue.addRequests(seeds.slice(0, req.max_pages).map(u => ({ url: u, userData: { depth: 0 } })));
-  const timer = setTimeout(() => { stoppedReason = 'time_budget'; crawler.stop('time budget reached'); }, policy.maxSeconds * 1000);
-  try { await crawler.run(); } finally {
+  // A resumed job marks its finished pages as handled, so a link to one of them is not fetched again.
+  const done = new Set(past.slice(1).map(l => l.key));
+  if (done.size) await queue.addRequests([...done].map(key => Object.assign(new QueuedRequest({ url: key, uniqueKey: key }), { handledAt: new Date().toISOString() })));
+  let todo = [...seeds.slice(0, req.max_pages).map(u => [u, 0]), ...past.slice(1).flatMap(l => l.links)].filter(([u]) => !done.has(keyOf(u)));
+  // Crawlee asks a host for its robots.txt before the page's own address check. In a new crawl the start URLs were checked
+  // by then; after a restart the settings, DNS or journal may have changed, so every URL is checked before it is queued.
+  if (resumed) {
+    const verdicts = new Map(); const allowed = []; const settled = new Set();
+    for (const [u, depth] of todo) {
+      const { protocol, username, password, host } = new URL(u); const origin = JSON.stringify([protocol, username, password, host]);
+      if (!verdicts.has(origin)) {
+        const check = () => checkUrl(u, policy).then(() => null, e => { if (e instanceof UrlRefused) return e.reason; throw e; });
+        let verdict = await check();
+        // Right after a reboot DNS can take a few seconds to answer. Without this wait every page left would be lost.
+        for (let i = 0; verdict === 'dns_failed' && i < 5; i++) { await new Promise(r => setTimeout(r, policy.dnsRetryMs ?? 3000)); verdict = await check(); }
+        verdicts.set(origin, verdict);
+      }
+      if (!verdicts.get(origin)) { allowed.push([u, depth]); continue; }
+      if (settled.has(keyOf(u))) continue;
+      settled.add(keyOf(u));
+      const own = newPage(); current.run(own, () => note('failure', { url: u, error: verdicts.get(origin) }));
+      await save({ key: keyOf(u), links: [] }, own);
+    }
+    todo = allowed;
+  }
+  await queue.addRequests(todo.map(([url, depth]) => ({ url, userData: { depth } })));
+  const leftMs = policy.maxSeconds * 1000 - ranBefore;
+  if (leftMs <= 0) stoppedReason = 'time_budget';
+  let timer;
+  try {
+    if (leftMs > 0 && pagesLeft > 0 && todo.length) {
+      timer = setTimeout(() => { stoppedReason = 'time_budget'; crawler.stop('time budget reached'); }, leftMs);
+      runStarted = Date.now();
+      await crawler.run();
+    }
+  } finally {
     clearTimeout(timer);
     await crawler.destroy();
     await queue.drop().catch(() => {});
@@ -368,7 +508,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       await guardProxy.close();
     }
   }
-  if (!stoppedReason && pages >= req.max_pages) stoppedReason = 'max_pages';
+  if (!stoppedReason && run.pages >= req.max_pages) stoppedReason = 'max_pages';
 
   const capNote = [];
   if (cap.problem) capNote.push(`Page capture was requested but could not be written (${cap.problem}); records were returned without capture fields${cap.stored ? ' for the pages after the failure' : ''}.`);
@@ -382,7 +522,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     status: records.length ? (failures.length || cap.problem || mapFails.length ? 'partial' : 'ok') : (failures.length || refused.length || mapFails.length ? 'failed' : 'no_records'),
     crawl_id: id, profile: req.profile, mode: req.mode,
     firecrawl: { enabled: fc.enabled, render: req.render, pages_rendered: fcStats.rendered, http_failures_recovered: fcStats.fallback_after_http_failure, map_urls_found: fcStats.map_urls, render_budget_skips: fcStats.budget_skips, failures: fcStats.failures.slice(0, 20) },
-    stats: { pages_fetched: pages, skipped: refused.length, links_not_followed: skippedCounts, records: records.length, duplicates, failures: failures.length, records_missing_required: missing, seconds: Math.round((Date.now() - started) / 100) / 10, stopped: stoppedReason },
+    stats: { pages_fetched: run.pages, skipped: refused.length, links_not_followed: skippedCounts, records: records.length, duplicates: run.duplicates, failures: failures.length, records_missing_required: missing, seconds: Math.round((Date.now() - started) / 100) / 10, stopped: stoppedReason },
     ...(req.render === 'browser' ? { browser: { device: req.device, user_agent: userAgent, pages_rendered: bStats.rendered, blocked_requests: bStats.blocked_requests, blocked_connections: bStats.blocked_connections ?? 0, blocked_websockets: bStats.blocked_websockets, pages_refused: bStats.refused_pages } } : {}),
     ...(store ? { capture: { enabled: true, stored: cap.stored, not_stored: Object.values(cap.notStored).reduce((n, u) => n + u.length, 0) } } : {}),
     records, failures: failures.slice(0, 50), refused: refused.slice(0, 50),
