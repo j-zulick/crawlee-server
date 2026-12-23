@@ -26,6 +26,9 @@ export function jobsPolicy(env = {}) {
 // Whole lines only: a line cut off by a crash, or damaged, is left out and its page is fetched again.
 const parseLines = text => text.split('\n').flatMap(l => { try { const o = JSON.parse(l); return o && typeof o === 'object' ? [o] : []; } catch { return []; } });
 
+const recordsIn = line => (line.fx || []).filter(e => e[0] === 'record').length;
+const progressOf = lines => { const pages = lines.filter(l => typeof l.key === 'string'); return { pages: pages.length, records: pages.reduce((n, l) => n + recordsIn(l), 0) }; };
+
 // What POST /v1/crawl would answer for the same error, as a job's `error` fields.
 function jobError(e) {
   if (e instanceof BadRequest) return { error: e.message };
@@ -79,8 +82,7 @@ export class JobRunner {
 
   #progress(lines) {
     const starts = lines.filter(l => l.start);
-    const pages = new Set(lines.filter(l => typeof l.key === 'string').map(l => l.key));
-    return { startedAt: starts[0]?.start ?? null, starts: starts.length, pages: pages.size, records: lines.reduce((n, l) => n + (l.fx || []).filter(e => e[0] === 'record').length, 0) };
+    return { startedAt: starts[0]?.start ?? null, starts: starts.length, ...progressOf(lines) };
   }
 
   counts() { const n = { queued: 0, running: 0 }; for (const j of this.#jobs.values()) if (j.status in n) n[j.status]++; return n; }
@@ -133,7 +135,7 @@ export class JobRunner {
     let file = null; let outcome;
     try {
       const lines = await this.#lines(id);
-      let stuck = 0; for (const l of lines) stuck = l.start ? stuck + 1 : 0;
+      let stuck = 0; for (const l of lines) stuck = l.start ? stuck + 1 : l.key ? 0 : stuck;   // starts since the last finished page
       // The start is saved first, so a job that kills the server is counted.
       const starts = [...lines.filter(l => l.start), { start: new Date().toISOString() }];
       Object.assign(job, { startedAt: starts[0].start, starts: starts.length });
@@ -147,10 +149,10 @@ export class JobRunner {
         const journal = {
           crawlId, lines: pageLines,
           // Keeps only the lines the crawl could replay. The starts since the last finished page stay last.
-          replace: ls => rewrite([...starts.slice(0, -(stuck + 1)), ...ls, ...starts.slice(-(stuck + 1))]),
+          replace: ls => { Object.assign(job, progressOf(ls)); return rewrite([...starts.slice(0, -(stuck + 1)), ...ls, ...starts.slice(-(stuck + 1))]); },
           // One write at a time. After a failed write nothing more is saved; the crawl goes on in memory.
           append: line => (tail = tail.then(async () => {
-            if (line.key) { job.pages++; job.records += line.fx.filter(e => e[0] === 'record').length; }
+            if (line.key) { job.pages++; job.records += recordsIn(line); }
             if (broken) return;
             try { await file.appendFile(JSON.stringify(line) + '\n'); await file.datasync(); } catch (e) { broken = true; console.error('job_journal_write_failed', id, e?.code); }
           })),

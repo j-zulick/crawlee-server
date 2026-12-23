@@ -118,6 +118,12 @@ bearer token and only work for the client whose token made the crawl.
 
 Reads do not use the one-crawl-at-a-time slot. Details: [docs/CAPTURE.md](docs/CAPTURE.md).
 
+## Jobs that survive a restart
+
+Off by default. With `CRAWL_JOBS_DIR` set, `POST /v1/jobs` takes the same body as `/v1/crawl`, answers 202 with a `job_id`
+and crawls in the background; `GET /v1/jobs/:id` returns the progress and then the result. If the server restarts, the job
+continues with the pages it had not finished. Details, limits and error codes: [docs/JOBS.md](docs/JOBS.md).
+
 ## Status
 
 The reference deployment runs as a Komodo stack with a pinned image tag (see [DEPLOYMENT.md](DEPLOYMENT.md)).
@@ -131,7 +137,7 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 | SSRF guard: private, loopback, link-local, metadata and CGNAT addresses refused, including after redirects and for Firecrawl's final URL | **Demonstrated** |
 | Browser mode (`render=browser`) with `desktop` / `mobile` / `tablet` device views, connect-time address guard on everything the browser loads, rendered-DOM captures | **Demonstrated** from 2.3.1 (the 2.3.0 browser image refuses every page; use 2.3.1+): `test/browser.test.mjs` against Chromium in CI and the browser image build, and the [published-image check](.github/workflows/verify-release-image.yml) rendering a public page as `mobile` |
 | Firecrawl against a live self-hosted instance | **Locally verified:** see [CHANGELOG](CHANGELOG.md) |
-| Durable jobs that survive restarts | **Proposed** (v2.4.0) |
+| Durable jobs that survive restarts (`/v1/jobs`) | **Demonstrated:** tests in `test/jobs.test.mjs` that kill and restart the server in the middle of a job. **Off by default:** set `CRAWL_JOBS_DIR` ([docs/JOBS.md](docs/JOBS.md)) |
 | Hash-checked page captures (`capture: true`): raw body, SHA-256, fetch time | **Demonstrated:** tests in `test/capture.test.mjs` and a [published-image check](https://github.com/j-zulick/crawlee-server/actions/runs/45897364296) that read back a captured fixture page from a writable volume with a read-only root |
 
 ## Server settings
@@ -150,6 +156,8 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 | `CRAWL_CAPTURE_DIR` | — | writable directory for page captures; without it `capture: true` returns `partial` |
 | `CRAWL_CAPTURE_DEFAULT` | `false` | `true` captures when a request omits `capture` |
 | `CRAWL_CAPTURE_READS_PER_MIN` | 60 | capture reads per client per minute |
+| `CRAWL_JOBS_DIR` | — | writable directory for durable jobs; without it `/v1/jobs` does not exist |
+| `CRAWL_JOBS_MAX_QUEUED` / `CRAWL_JOBS_MAX_STORED` / `CRAWL_JOBS_TTL_DAYS` | 10 / 100 / 7 | unfinished jobs, all kept jobs, days a finished job is kept |
 | `CRAWL_CAPTURE_MAX_BYTES` / `CRAWL_CAPTURE_MAX_TOTAL_BYTES` / `CRAWL_CAPTURE_TTL_DAYS` | 5000000 / 1073741824 / 30 | per-page cap, total cap, retention |
 
 ## Security

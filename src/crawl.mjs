@@ -188,8 +188,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     open.delete(key);
     await save({ key, links: store.links.filter(([u]) => !store.overLimit.has(keyOf(u))) }, store);
   };
-  // Replay: a duplicate can be saved before the listing it repeats, so duplicates go last.
-  const replay = past.flatMap(l => l.fx);
+  // Replay: a duplicate can be saved before the listing it repeats, so duplicates go last. Replayed on copies, because a
+  // duplicate adds its URL to the record and the journal must keep the record without it.
+  const replay = structuredClone(past.flatMap(l => l.fx));
   for (const [type, ...args] of [...replay.filter(e => e[0] !== 'duplicate'), ...replay.filter(e => e[0] === 'duplicate')]) apply[type](...args);
   if (resumed) await journal.replace(past);
 

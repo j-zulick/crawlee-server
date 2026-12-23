@@ -1,6 +1,7 @@
 # Architecture
 
 One crawl request = one fresh, in-memory Crawlee run. No shared queue, no disk state, nothing kept after the reply.
+The exception is a durable job, which is off by default ([JOBS.md](JOBS.md)).
 
 ```mermaid
 sequenceDiagram
@@ -50,6 +51,10 @@ connected IP after the load ([BROWSER.md](BROWSER.md)).
 **Captures are opt-in and separate from jobs.** With `capture: true` the raw page, its SHA-256 and fetch time are
 written to a volume during the crawl ([CAPTURE.md](CAPTURE.md)). They do not depend on crawl or job state, and a
 capture problem degrades the response to `partial` instead of failing the crawl.
+
+**Durable jobs replay a journal.** With `CRAWL_JOBS_DIR` set, a job writes one line per finished page and a restarted server
+replays those lines through the same code that built the report, then crawls the rest ([JOBS.md](JOBS.md)). Without it, no
+crawl state touches the disk.
 
 **Fail closed on addresses, fail soft on fetches.** A private, loopback, link-local, metadata or CGNAT address is
 refused at every hop, including the URL Firecrawl reports after rendering and every request the browser makes in

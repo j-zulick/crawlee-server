@@ -86,4 +86,5 @@ before the 202 is sent.
 - There is no list or cancel route. A job is bounded by the same limits as any crawl.
 - Job files are not signed. Someone who can write to the directory can change a result or a queued request, though every
   address is still checked before it is fetched. Keep the volume private.
+- For `render=browser`, `blocked_connections` in the report counts only the connections blocked since the last restart.
 - A new token gives a new owner: jobs made under the old one still run but can no longer be read, and expire after the TTL.

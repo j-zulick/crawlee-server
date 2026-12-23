@@ -36,7 +36,7 @@ COPY test /tmp/test
 RUN if [ "$TARGETARCH" = "amd64" ] || [ -z "$TARGETARCH" ]; then \
       cd /app && cp -r /tmp/test ./test && CRAWL_BROWSER_REQUIRED=1 node --test test/browser.test.mjs; \
     fi; rm -rf /app/test /tmp/test
-RUN mkdir -p /var/lib/crawlee-captures && chown node:node /var/lib/crawlee-captures
+RUN mkdir -p /var/lib/crawlee-captures /var/lib/crawlee-jobs && chown node:node /var/lib/crawlee-captures /var/lib/crawlee-jobs
 # HOME=/tmp: Chromium writes its profile and crash files under HOME and /tmp; the root filesystem stays read-only.
 ENV NODE_ENV=production CRAWL_BIND=0.0.0.0 CRAWL_PORT=8794 CRAWLEE_PERSIST_STORAGE=false CRAWLEE_STORAGE_DIR=/tmp/crawlee \
     CRAWL_CAPTURE_DIR=/var/lib/crawlee-captures CRAWL_BROWSER=true HOME=/tmp
@@ -53,8 +53,9 @@ WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY package.json NOTICES.md LICENSE ./
 COPY src ./src
-# Capture directory: owned by `node` so a named volume mounted here is writable under the read-only root.
-RUN mkdir -p /var/lib/crawlee-captures && chown node:node /var/lib/crawlee-captures
+# Capture and job directories: owned by `node` so named volumes mounted here are writable under the read-only root.
+# Jobs stay off until CRAWL_JOBS_DIR is set.
+RUN mkdir -p /var/lib/crawlee-captures /var/lib/crawlee-jobs && chown node:node /var/lib/crawlee-captures /var/lib/crawlee-jobs
 ENV CRAWL_CAPTURE_DIR=/var/lib/crawlee-captures
 USER node
 EXPOSE 8794
