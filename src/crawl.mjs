@@ -279,6 +279,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
 
   const configuration = new Configuration({ persistStorage: false, purgeOnStart: true, availableMemoryRatio: 0.5 });
   const storage = { configuration, storageBackend: new MemoryStorageBackend() };
+  const places = new Set(); const waiting = [];   // see queue.fetchNextRequest below
   const onSkippedRequest = async ({ request, reason }) => {
     const count = () => {
       if (['filters', 'depth', 'limit', 'enqueueLimit'].includes(reason)) note('add', 'skipped', reason, 1);
@@ -293,7 +294,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     // Outside a page handler: a queued page that robots.txt disallows. It is settled here and never reaches a handler.
     const own = newPage();
     current.run(own, count);
-    await save({ key: request.uniqueKey ?? keyOf(request.url), skipped: true, links: [] }, own);
+    const key = request.uniqueKey ?? keyOf(request.url);
+    await save({ key, skipped: true, links: [] }, own);
+    // Crawlee does not count it as a page (robots.txt, or a redirect to another host), so its place goes to a waiting page.
+    if (places.delete(key)) for (const r of waiting.splice(0)) await queue.reclaimRequest(r);
   };
   // Crawlee counts pages per run, so a resumed job gets what is left. Pages skipped by robots.txt never counted.
   const pagesLeft = req.max_pages - new Set(past.slice(1).filter(l => !l.skipped).map(l => l.key)).size;
@@ -411,20 +415,22 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       if (!onSite(finalUrl)) { note('refused', { url: finalUrl, reason: 'redirected_off_site' }); return; }
       if (depth > 0 && !wanted(finalUrl)) { note('refused', { url: finalUrl, reason: 'excluded_after_redirect' }); return; }
       // Crawlee 4 also creates a Cheerio $ for JSON. Only extract HTML and XML.
+      const httpError = response?.status >= 400 ? `http_${response.status}` : null;
       if (!['text/html', 'application/xhtml+xml', 'text/xml', 'application/xml'].includes(contentType.type)) {
-        const status = response?.status;
-        note('failure', { url: finalUrl, error: status >= 400 ? `http_${status}` : 'non_html' });
+        note('failure', { url: finalUrl, error: httpError ?? 'non_html' });
         return;
       }
+      // Crawlee throws for 5xx, 401, 403 and 429, but hands over a 404 or 410 like any page. Its HTML is an error page, not
+      // a record. Firecrawl can still get the real page where plain HTTP could not.
+      const rendered = needsRender($, finalUrl) ? await render(finalUrl) : null;
+      if (httpError && !rendered) { note('failure', { url: finalUrl, error: httpError }); return; }
+      if (httpError) note('add', 'firecrawl', 'fallback_after_http_failure', 1);
       note('add', 'run', 'pages', 1);
       let page$ = $, pageUrl = finalUrl, via = 'http', source = null;
-      if (req.capture && raw) {
+      if (rendered) { page$ = rendered.$; pageUrl = rendered.finalUrl; via = 'firecrawl'; source = rendered.source; }
+      else if (req.capture && raw) {
         if (raw.over) note('not_stored', 'too_large', finalUrl);
         else source = { bytes: Buffer.concat(raw.chunks), url: finalUrl, requested_url: request.url, fetched_at: raw.finishedAt || new Date(), http_status: response.status, content_type: response.headers.get('content-type') || null, rendered: false };
-      }
-      if (needsRender($, finalUrl)) {
-        const r = await render(finalUrl);
-        if (r) { page$ = r.$; pageUrl = r.finalUrl; via = 'firecrawl'; source = r.source; }
       }
       if (req.mode === 'crawl' && depth < req.max_depth) {
         if (via === 'http') {
@@ -438,7 +444,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
           if (urls.length) await addRequests(urls, { userData: { depth: depth + 1 } });
         }
       }
-      await emit(page$, pageUrl, via, source);
+      await emit(page$, pageUrl, via, source, !!httpError);
     }),
     failedRequestHandler: perPage(async ({ request }, error) => {
       const reason = error instanceof UrlRefused ? error.reason : String(error?.message || error).slice(0, 160);
@@ -463,6 +469,18 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
 
   // Open the queue inside the crawler's isolated storage and event configuration.
   const queue = await crawler.getRequestManager();
+  // Crawlee stops at its page limit by counting finished pages, so with more links queued than pages left (a resumed job,
+  // links from a page recovered through Firecrawl) the pages in flight took the crawl over max_pages. Here a page takes a
+  // place when it is fetched from the queue. Pages without a place wait in `waiting`; a retry keeps the place it has.
+  const fetchNext = queue.fetchNextRequest.bind(queue);
+  queue.fetchNextRequest = async options => {
+    for (;;) {
+      const next = await fetchNext(options);
+      if (!next || places.has(next.uniqueKey)) return next;
+      if (places.size < Math.max(1, pagesLeft)) { places.add(next.uniqueKey); return next; }
+      waiting.push(next);
+    }
+  };
   // A resumed job marks its finished pages as handled, so a link to one of them is not fetched again.
   const done = new Set(past.slice(1).map(l => l.key));
   if (done.size) await queue.addRequests([...done].map(key => Object.assign(new QueuedRequest({ url: key, uniqueKey: key }), { handledAt: new Date().toISOString() })));

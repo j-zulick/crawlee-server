@@ -332,6 +332,30 @@ test('links repeated on a page, the page limit and robots.txt give the same repo
   }
 });
 
+test('a resumed job keeps to max_pages with several pages at a time; a robots.txt refusal or a retry costs no page', async t => {
+  const hits = new Map();
+  const web = http.createServer((req, res) => {
+    hits.set(req.url, (hits.get(req.url) || 0) + 1);
+    if (req.url === '/robots.txt') return setTimeout(() => res.end('User-agent: *\nDisallow: /private/\n'), 200);   // slow, so other pages are already waiting for a place
+    const failing = req.url === '/p2' && hits.get('/p2') === 1;   // fails once, then works
+    setTimeout(() => { res.writeHead(failing ? 500 : 200, { 'content-type': 'text/html' }); res.end(`<title>${req.url}</title>`); }, 5);
+  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  const base = `http://127.0.0.1:${web.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  const names = ['/private/a', '/p1', '/p2', '/private/b', ...Array.from({ length: 20 }, (_, i) => `/p${i + 3}`)];
+  const lines = [{ seeds: [base + '/'], fx: [], t: 1, r: 0 }, { key: base + '/', fx: [['add', 'run', 'pages', 1]], links: names.map(p => [base + p, 1]), t: 2, r: 1 }];
+  for (const concurrency of [1, 2, 5]) {
+    hits.clear();
+    const out = await runCrawl({ start_urls: [base + '/'], mode: 'crawl', max_pages: 6, max_depth: 1, concurrency }, policy, { journal: memoryJournal(lines) });
+    const fetched = [...hits.keys()].filter(p => p !== '/robots.txt');
+    assert.equal(out.stats.pages_fetched, 6, `concurrency ${concurrency}: ${fetched}`); assert.equal(fetched.length, 5, 'one page was fetched before the restart');
+    assert.equal(hits.get('/p2'), 2); assert.deepEqual(out.failures, []); assert.ok(!fetched.some(p => p.startsWith('/private/')));
+  }
+  // Two places left and exactly two pages that may be fetched: the one that waits gets the place the refused page gives back.
+  const few = [lines[0], { ...lines[1], links: lines[1].links.slice(0, 3) }];
+  const out = await runCrawl({ start_urls: [base + '/'], mode: 'crawl', max_pages: 3, max_depth: 1, concurrency: 5 }, policy, { journal: memoryJournal(few) });
+  assert.equal(out.stats.pages_fetched, 3); assert.deepEqual(out.refused, [{ url: base + '/private/a', reason: 'skipped_robotsTxt' }]);
+});
+
 test('after a restart every address is checked before its host is contacted, robots.txt included', async t => {
   const { base, hits } = await doubledSite(t); const inside = base.replace('127.0.0.1', 'localhost');   // private and not on the allow-list
   const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });

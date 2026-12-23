@@ -268,3 +268,42 @@ test('capture: a page recovered through Firecrawl after plain HTTP failed is cap
   const meta = JSON.parse(await readFile(join(dir, out.records[0].capture_id + '.json'), 'utf8'));
   assert.equal(meta.recovered, true); assert.equal(meta.rendered, true);
 });
+
+// A site that answers `status` to plain HTTP on every page but robots.txt; Firecrawl gets `rendered(url)`.
+async function errorSite(t, status, body, rendered) {
+  const server = http.createServer((req, res) => {
+    const robots = req.url === '/robots.txt';
+    res.writeHead(robots ? 200 : status(req.url), { 'content-type': robots ? 'text/plain' : 'text/html' }); res.end(robots ? 'User-agent: *\nAllow: /\n' : body);
+  });
+  const base = await listen(server); t.after(() => { server.closeAllConnections(); server.close(); });
+  const scraped = [];
+  const firecrawlFetcher = async (_u, init) => { const { url } = JSON.parse(init.body); scraped.push(url); return Response.json({ success: true, data: rendered(url) }); };
+  return { base, scraped, firecrawlFetcher };
+}
+const SHELL = '<!doctype html><html><head><title>Loading…</title><script src="/app.js"></script></head><body><div id="root"></div></body></html>';
+
+test('a 404 page is a record only when Firecrawl gets the real page', async t => {
+  const real = await errorSite(t, () => 404, SHELL, url => ({ rawHtml: '<title>Real page</title><p>Built by JavaScript</p>', metadata: { url, statusCode: 200 } }));
+  const got = await runCrawl({ start_urls: [real.base + '/a'], mode: 'page' }, policyWith('http://127.0.0.1:1'), { firecrawlFetcher: real.firecrawlFetcher });
+  assert.deepEqual(got.records.map(r => [r.title, r.fetched_via]), [['Real page', 'firecrawl']]);
+  assert.deepEqual(got.failures, []); assert.equal(got.stats.pages_fetched, 1); assert.equal(got.firecrawl.http_failures_recovered, 1);
+
+  const gone = await errorSite(t, () => 404, SHELL, url => ({ rawHtml: '<title>Not found</title>', metadata: { url, statusCode: 404 } }));
+  for (const render of ['auto', 'always']) {
+    const out = await runCrawl({ start_urls: [gone.base + '/a'], mode: 'page', render }, policyWith('http://127.0.0.1:1'), { firecrawlFetcher: gone.firecrawlFetcher });
+    assert.deepEqual(out.records, []); assert.deepEqual(out.failures, [{ url: gone.base + '/a', error: 'http_404' }]);
+    assert.equal(out.stats.pages_fetched, 0); assert.equal(out.firecrawl.http_failures_recovered, 0);
+  }
+  const plain = await errorSite(t, () => 404, `<title>Not found</title><p>${'This page does not exist. '.repeat(20)}</p>`, () => assert.fail('an ordinary 404 page costs no render'));
+  const out = await runCrawl({ start_urls: [plain.base + '/a'], mode: 'page' }, policyWith('http://127.0.0.1:1'), { firecrawlFetcher: plain.firecrawlFetcher });
+  assert.deepEqual(plain.scraped, []); assert.deepEqual(out.failures, [{ url: plain.base + '/a', error: 'http_404' }]);
+});
+
+test('links from a page recovered through Firecrawl do not take the crawl over max_pages', async t => {
+  const links = Array.from({ length: 20 }, (_, i) => `<a href="/p${i}">p</a>`).join('');
+  const s = await errorSite(t, url => (url === '/' ? 403 : 200), `<title>Page</title><p>${'Some words. '.repeat(30)}</p>`, url => ({ rawHtml: '<title>Start</title>' + links, metadata: { url, statusCode: 200 } }));
+  for (const concurrency of [1, 2, 5]) {
+    const out = await runCrawl({ start_urls: [s.base + '/'], max_pages: 6, concurrency }, policyWith('http://127.0.0.1:1'), { firecrawlFetcher: s.firecrawlFetcher });
+    assert.equal(out.stats.pages_fetched, 6, `concurrency ${concurrency}`); assert.equal(out.stats.records, 6); assert.equal(out.stats.stopped, 'max_pages');
+  }
+});

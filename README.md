@@ -89,7 +89,8 @@ Crawlee owns the queue, limits, robots.txt, SSRF checks and extraction. Firecraw
 
 The response has `status`, `stats`, `records`, `failures`, `refused` (with reasons), a `firecrawl` block (pages
 rendered, blocked pages recovered, failures), a `browser` block in browser mode (device, user agent, pages rendered,
-requests blocked by the address guard) and `limitations`.
+requests blocked by the address guard) and `limitations`. A page that answers with an HTTP error (404, for example) is a
+failure, never a record.
 
 Errors from `POST /v1/crawl`:
 
