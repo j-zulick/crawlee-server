@@ -131,7 +131,7 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 | SSRF guard: private, loopback, link-local, metadata and CGNAT addresses refused, including after redirects and for Firecrawl's final URL | **Demonstrated** |
 | Browser mode (`render=browser`) with `desktop` / `mobile` / `tablet` device views, connect-time address guard on everything the browser loads, rendered-DOM captures | **Demonstrated** from 2.3.1 (the 2.3.0 browser image refuses every page; use 2.3.1+): `test/browser.test.mjs` against Chromium in CI and the browser image build, and the [published-image check](.github/workflows/verify-release-image.yml) rendering a public page as `mobile` |
 | Firecrawl against a live self-hosted instance | **Locally verified:** see [CHANGELOG](CHANGELOG.md) |
-| Durable jobs that survive restarts | **Proposed** (v2.4.0) |
+| Durable jobs that survive restarts | **Not available:** 2.4.0 shipped without them. Restarting the server loses the crawl in progress and any queued behind it |
 | Hash-checked page captures (`capture: true`): raw body, SHA-256, fetch time | **Demonstrated:** tests in `test/capture.test.mjs` and a [published-image check](https://github.com/j-zulick/crawlee-server/actions/runs/45897364296) that read back a captured fixture page from a writable volume with a read-only root |
 
 ## Server settings
