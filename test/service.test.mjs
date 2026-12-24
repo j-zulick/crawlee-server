@@ -360,13 +360,13 @@ test('a site that never answers does not hold the connection after the time limi
 });
 
 test('sitemap mode says how many sitemaps were not read to their end', async t => {
-  const child = i => `/sm-${i}.xml`; let count = 12; const gone = new Set(); let pad = ''; let extra = ''; let dead = -2;
+  const child = i => `/sm-${i}.xml`; let count = 12; const gone = new Set(); let pad = ''; let extra = ''; let ns = false; let dead = -2;
   const srv = http.createServer((req, res) => {
     const base = `http://${req.headers.host}`; const i = Number(/^\/sm-(\d+)\.xml$/.exec(req.url)?.[1] ?? -1);
     if (req.url === '/sitemap.xml') return res.end(`<sitemapindex>${Array.from({ length: count }, (_, k) => `<loc>${base + child(k)}</loc>`).join('')}${extra}</sitemapindex>`);
     if (i === dead) return req.socket.destroy();
     if (gone.has(i)) { res.statusCode = 500; return res.end(); }
-    if (i >= 0) return res.end(`<urlset>${pad}<loc>${base}/page/${i}</loc></urlset>`);
+    if (i >= 0) return res.end(ns ? `<s:urlset><s:loc><![CDATA[${base}/page/${i}]]></s:loc></s:urlset>` : `<urlset>${pad}<loc>${base}/page/${i}</loc></urlset>`);
     if (req.url === '/robots.txt') { res.statusCode = 404; return res.end(); }
     res.setHeader('content-type', 'text/html'); res.end('<title>Page</title>');
   });
@@ -384,7 +384,9 @@ test('sitemap mode says how many sitemaps were not read to their end', async t =
   extra = '<loc>https://other.test/sm.xml</loc>'; assert.deepEqual(await run(50), [4, [1]], 'a sitemap on another site'); extra = '';
   dead = 2; assert.deepEqual(await run(50), [2, [2]], 'no connection to the third: the pages of the first two are kept'); dead = -2;
   gone.add(2); assert.deepEqual(await run(50), [3, [1]], 'one answers with an error');
-  gone.clear(); count = 1; pad = ' '.repeat(5_000_000); assert.deepEqual(await run(50), [1, [1]], 'cut at 5 MB: only the start URL is left');
+  gone.clear(); count = 1; pad = ' '.repeat(5_000_000); assert.deepEqual(await run(50), [1, [1]], 'cut at 5 million characters: only the start URL is left');
+  pad = ''; extra = `<loc>${base}/list?p=1</loc>`; assert.deepEqual(await run(50), [1, [1]], 'an index lists sitemaps only; this one is an HTML page'); extra = '';
+  ns = true; assert.deepEqual(await run(50, ['/', '/sm-0.xml#x']), [1, []], 'namespace prefix and CDATA; one sitemap in two spellings');
 });
 
 test('/healthz shows memory as numbers only', async t => {
@@ -400,4 +402,63 @@ test('/healthz shows memory as numbers only', async t => {
   const { memory: m } = await (await fetch(`http://127.0.0.1:${srv.address().port}/healthz`)).json();
   assert.deepEqual(Object.keys(m), ['process_mb', 'heap_mb', 'container_mb', 'limit_mb']);
   for (const v of Object.values(m)) assert.ok(v === null || Number.isInteger(v));
+});
+
+// Pages under /slow answer after `slowMs`; the site map lists what `listed` holds.
+async function slowSite(t, { slowMs = 60_000, listed = [], mapMs = 0 } = {}) {
+  const srv = http.createServer((req, res) => {
+    const say = (ms, body) => { const timer = setTimeout(() => res.end(body), ms); res.on('close', () => clearTimeout(timer)); };
+    if (req.url === '/robots.txt') { res.statusCode = 404; return res.end(); }
+    if (req.url === '/sitemap.xml') return say(mapMs, `<urlset>${listed.map(p => `<loc>http://${req.headers.host}${p}</loc>`).join('')}</urlset>`);
+    res.setHeader('content-type', 'text/html');
+    if (req.url.startsWith('/slow')) return say(slowMs, '<title>Slow</title>');
+    res.end('<title>Home</title><a href="/a">a</a><a href="/slow/1">s</a><a href="/slow/2">s</a>');
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  return { base: `http://127.0.0.1:${srv.address().port}` };
+}
+
+test('a crawl answers in time: pages still being read are given up and listed, the rest is returned', async t => {
+  const site = await slowSite(t); const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  const answerBy = Date.now() + 17_000; let tail;
+  const out = await runCrawl({ start_urls: [site.base + '/'], mode: 'crawl', max_pages: 20 }, policy, { answerBy, after: p => { tail = p; } });
+  assert.ok(Date.now() < answerBy - 3_000, 'answered with time to spare');
+  assert.equal(out.stats.stopped, 'time_budget'); assert.equal(out.stats.pages_fetched, 2); assert.equal(out.status, 'partial');
+  assert.deepEqual(out.failures, ['/slow/1', '/slow/2'].map(p => ({ url: site.base + p, error: 'not_finished' })));
+  assert.ok(out.limitations.some(l => /2 page\(s\) still being read were given up/.test(l)));
+  const before = structuredClone(out); const from = Date.now(); await tail;
+  assert.ok(Date.now() - from < 3_000, 'cleaned up soon after'); await delay(200);
+  assert.deepEqual(out, before, 'nothing is added after the answer');
+});
+
+test('finding the pages takes at most half of the time, and without a due time nothing is given up', async t => {
+  const site = await slowSite(t, { mapMs: 60_000 }); const quick = await slowSite(t, { slowMs: 3_000, listed: ['/slow/1'] });
+  const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', CRAWL_MAX_SECONDS: '1' }); const from = Date.now();
+  const [out, free] = await Promise.all([
+    runCrawl({ start_urls: [site.base + '/a'], mode: 'sitemap', max_pages: 5 }, policy, { answerBy: from + 19_000 }),
+    runCrawl({ start_urls: [quick.base + '/'], mode: 'sitemap', max_pages: 5 }, policy),
+  ]);
+  assert.deepEqual([out.failures.map(f => f.error), out.stats.pages_fetched], [['sitemap_unavailable'], 1]);
+  assert.deepEqual([free.failures, free.stats.pages_fetched], [[], 1]);
+});
+
+test('/v1/crawl: a request that waited too long is told busy, one that got its turn answers in time, a stuck crawl ends the wait', async t => {
+  const gates = []; const seen = [];
+  const crawl = async (body, _policy, { answerBy, after }) => { seen.push(answerBy - Date.now()); const hold = new Promise(r => gates.push(r)); if (body.start_urls[0].endsWith('/tail')) { after(hold); return { status: 'ok' }; } await hold; return { status: 'ok' }; };
+  const srv = createServer({ env: { CRAWL_TOKEN: 'x'.repeat(32), CRAWL_ANSWER_SECONDS: '18' }, crawl });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => { gates.forEach(g => g()); srv.closeAllConnections(); srv.close(); });
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const post = async path => { const from = Date.now(); const r = await fetch(url + '/v1/crawl', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + 'x'.repeat(32) }, body: JSON.stringify({ start_urls: ['https://example.test' + path] }) }); return [r.status, await r.json(), Date.now() - from]; };
+  const health = async () => { const h = await (await fetch(url + '/healthz')).json(); return [h.running, h.queued]; };
+  // Its answer goes out, but the next crawl waits until it is cleaned up.
+  assert.deepEqual((await post('/tail')).slice(0, 2), [200, { status: 'ok' }]); assert.deepEqual(await health(), [1, 0]);
+  const waited = post('/next'); await delay(1_000); assert.deepEqual(await health(), [1, 1]);
+  gates.shift()(); await delay(100); assert.deepEqual(await health(), [1, 0]);
+  assert.ok(seen[1] > 16_000 && seen[1] < 17_100, 'the time in line counts');
+  const late = await post('/late');   // may wait (18 - 15) * 2 / 3 = 2 s
+  assert.deepEqual(late.slice(0, 2), [429, { error: 'busy', retry_after_s: 30 }]); assert.ok(late[2] > 1_800 && late[2] < 3_000);
+  assert.deepEqual(await health(), [1, 0], 'it left the line');
+  const stuck = await waited; assert.deepEqual(stuck.slice(0, 2), [504, { error: 'crawl_timed_out' }]); assert.ok(stuck[2] > 17_500 && stuck[2] < 19_500);
+  assert.deepEqual(await health(), [1, 0], 'a stuck crawl keeps its place until it ends');
+  gates.shift()(); await delay(100); assert.deepEqual(await health(), [0, 0]);
 });

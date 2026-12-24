@@ -33,7 +33,21 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
   const maxQueued = Number(env.CRAWL_MAX_QUEUED || 2);
   let running = 0; const waiters = [];
   let jobWaiting = 0;   // a waiting job is in line like a request but does not use up a CRAWL_MAX_QUEUED place
-  const acquire = () => (running < 1 ? (running++, Promise.resolve()) : waiters.length - jobWaiting >= maxQueued ? Promise.reject(Object.assign(Error('busy'), { busy: true })) : new Promise(r => waiters.push(r)));
+  // An answer is due this long after the request arrived, waiting in line included, so that callers and proxies with a time
+  // limit get the pages read so far. A request that waited until too little time is left for a crawl is told `busy`.
+  const answerSecs = Number(env.CRAWL_ANSWER_SECONDS || base.maxSeconds + 15);
+  if (!(answerSecs > 15)) throw Error('CRAWL_ANSWER_SECONDS must be a number above 15');
+  const maxWaitMs = (answerSecs - 15) * 1000 * 2 / 3;
+  const acquire = arrived => {
+    if (running < 1) { running++; return Promise.resolve(); }
+    const busy = Object.assign(Error('busy'), { busy: true });
+    if (waiters.length - jobWaiting >= maxQueued) return Promise.reject(busy);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { waiters.splice(waiters.indexOf(start), 1); reject(busy); }, Math.max(0, arrived + maxWaitMs - Date.now()));
+      const start = () => { clearTimeout(timer); resolve(); };
+      waiters.push(start);
+    });
+  };
   const release = () => { const n = waiters.shift(); if (n) n(); else running--; };
   const acquireForJob = async () => { if (running < 1) { running++; return; } jobWaiting++; await new Promise(r => waiters.push(r)); jobWaiting--; };
   let served = 0;
@@ -79,6 +93,7 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
   }
 
   const server = http.createServer(async (req, res) => {
+    const arrived = Date.now();
     try {
       if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true, version: VERSION, memory: await memory(), firecrawl: !!policy.firecrawl, browser: policy.browser ? { devices: DEVICE_NAMES } : false, robots: policy.respectRobots ? 'respected' : 'ignored', running, queued: waiters.length, served, ...(jobs && { jobs: jobs.counts() }) });
       const clientId = resolveClient(req);
@@ -102,9 +117,14 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
         if (added.problem) return send(res, added.problem === 'jobs_unavailable' ? 503 : 429, { error: added.problem });
         return send(res, 202, { job_id: added.job_id, status: 'queued' });
       }
-      try { await acquire(); } catch { return send(res, 429, { error: 'busy', retry_after_s: 30 }); }
-      try { const out = await crawl(body, policy, { clientId }); served++; return send(res, 200, out); }
-      finally { release(); }
+      try { await acquire(arrived); } catch { return send(res, 429, { error: 'busy', retry_after_s: 30 }); }
+      // The next crawl starts when this one is cleaned up, which can be after its answer.
+      let cleanedUp; let timer; const answerBy = arrived + answerSecs * 1000;
+      const work = crawl(body, policy, { clientId, answerBy, after: p => { cleanedUp = p; } });
+      work.catch(() => {}).then(() => cleanedUp).catch(() => {}).then(release);
+      const out = await Promise.race([work, new Promise(r => { timer = setTimeout(r, answerBy - Date.now(), null); })]).finally(() => clearTimeout(timer));
+      if (!out) return send(res, 504, { error: 'crawl_timed_out' });   // stuck before or after the crawl itself
+      served++; return send(res, 200, out);
     } catch (e) {
       if (e instanceof BadRequest) return send(res, 400, { error: e.message });
       if (e instanceof UrlRefused) return send(res, 400, { error: 'url_refused', reason: e.reason, ...(e.refused && { refused: e.refused }) });

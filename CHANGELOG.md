@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.5.8 — Dec 2026
+
+- `POST /v1/crawl` answers within a fixed time after the request arrived, waiting in line included: `CRAWL_ANSWER_SECONDS`,
+  by default `CRAWL_MAX_SECONDS` + 15, so 165 seconds. Before, slow pages could hold the answer about 95 seconds beyond
+  the time budget, and time in line came on top, so a caller or proxy with a time limit lost the whole result.
+  - No page is started in the last 15 seconds. Pages still being read 5 seconds before the end are given up and listed under
+    `failures` as `not_finished`; everything read before is returned, with `stats.stopped` = `time_budget`.
+  - Finding the pages (`mode` `sitemap` or `map`) takes at most half of the time.
+  - A request that waited in line until less than about a third of its crawl time is left gets 429 `busy`.
+  - A crawl that is stuck gets 504 `crawl_timed_out`.
+  - Jobs (`/v1/jobs`) are not limited this way: nobody waits for them.
+- Fix (`mode: "sitemap"`): sitemaps with a namespace prefix (`<sm:loc>`) or CDATA are read, and every entry of a sitemap index
+  is treated as a sitemap, also when its name does not end in `.xml`. Before, such pages were missing without a notice.
+
 ## 2.5.7 — Dec 2026
 
 - `mode: "sitemap"`: `limitations` now says how many sitemaps were not read, or not to their end. At most 10 are read for a

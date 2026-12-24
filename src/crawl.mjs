@@ -73,26 +73,26 @@ export function validateRequest(body, policy) {
 // read to their end, and those known but not read so while there was room for more URLs. An error ends the reading, not the
 // crawl: the URLs found so far are kept.
 const MAX_SITEMAPS = 10;
-async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch, maps, onError) {
-  const origin = new URL(startUrl).origin;
-  const candidates = new URL(startUrl).pathname.endsWith('.xml') ? [startUrl] : [origin + '/sitemap.xml'];
+async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch, maps, onError, until) {
+  const start = new URL(startUrl); start.hash = ''; const { origin } = start;
+  const candidates = [start.pathname.endsWith('.xml') ? start.href : origin + '/sitemap.xml'];
   const out = new Map(); const seen = new Set();   // by queue key: /a and /a/ are one page
   const unread = new Set();
   try {
     while (candidates.length && out.size < cap && seen.size < MAX_SITEMAPS) {
       const sm = candidates.shift(); if (seen.has(sm)) continue; seen.add(sm); unread.add(sm);
       await checkUrl(sm, policy);
-      const res = await fetcher(sm, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': policy.userAgent } });
+      const res = await fetcher(sm, { redirect: 'manual', signal: AbortSignal.timeout(Math.max(1, Math.min(15_000, until - Date.now()))), headers: { 'user-agent': policy.userAgent } });
       if (!res.ok) continue;
       const text = await res.text(); const xml = text.slice(0, 5_000_000);
       if (text.length === xml.length && /<([\w-]+:)?(urlset|sitemapindex|loc)\b/i.test(xml)) { maps.read.add(sm); unread.delete(sm); }   // else cut, packed or no sitemap
-      const index = /<sitemapindex/i.test(xml);
-      const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map(m => m[1].replace(/&amp;/g, '&'));
+      const index = /<([\w-]+:)?sitemapindex\b/i.test(xml);   // every <loc> of an index is a sitemap, whatever its name
+      const locs = [...xml.matchAll(/<(?:[\w-]+:)?loc>\s*(?:<!\[CDATA\[\s*([^\]\s]+)\s*\]\]>|([^<\s]+))\s*<\//gi)].map(m => m[1] ?? m[2].replace(/&amp;/g, '&'));
       for (const l of locs) {
         let lu; try { lu = new URL(l); } catch { continue; }
-        const child = index && /\.xml(\.gz)?$/i.test(lu.pathname);
-        if (lu.origin !== origin) { if (child) unread.add(lu.href); continue; }
-        if (child) candidates.push(lu.href); else if (keep(lu.href) && !out.has(keyOf(lu.href))) out.set(keyOf(lu.href), lu.href);
+        if (index) lu.hash = '';
+        if (lu.origin !== origin) { if (index) unread.add(lu.href); continue; }
+        if (index) candidates.push(lu.href); else if (keep(lu.href) && !out.has(keyOf(lu.href))) out.set(keyOf(lu.href), lu.href);
         if (out.size >= cap) break;
       }
     }
@@ -183,6 +183,7 @@ const keyOf = url => new QueuedRequest({ url }).uniqueKey;
 // finished page. `cut` holds the keys of links left out for the page limit. Drops what cannot be replayed: the first
 // damaged line and all after it, because a line leaves out links that an earlier line holds; and a page recorded as a
 // duplicate of a listing whose own page never finished. Dropped pages are fetched again.
+const GRACE_MS = 15_000; const END_MS = 5_000;
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const isName = v => typeof v === 'string' && !(v in Object.prototype);
 const FX = {
@@ -203,12 +204,17 @@ export function usableLines([seeds, ...rest]) {
   return [seeds, ...pages.filter(l => l.fx.every(e => e[0] !== 'duplicate' || listings.has(e[1])))];
 }
 
-export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fetcher = fetch, firecrawlFetcher = fetch, clientId = null, journal = null } = {}) {
+export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fetcher = fetch, firecrawlFetcher = fetch, clientId = null, journal = null, answerBy = Infinity, after = () => {} } = {}) {
   const req = validateRequest(reqBody, policy);
   const past = usableLines(journal?.lines ?? []);
   const resumed = past.length > 0;
   const started = Date.now() - Math.max(0, ...past.map(l => l.t || 0));  // a resumed job keeps the time it already used
   const id = journal?.crawlId ?? randomUUID();
+  // A caller that waits for the answer gets one by `answerBy`. No page is started in the last GRACE_MS before it, and pages
+  // still being read END_MS before it are given up and listed as not_finished. Finding the pages (sitemap, map) may take half
+  // of the time. What is still to be cleaned up when the answer goes out is handed to after().
+  const stopAt = answerBy - GRACE_MS; const findBy = Date.now() + (stopAt - Date.now()) / 2;
+  let ended = false; let givenUp = 0;
   // A resumed job passed this check when it started; every page is checked again before it is fetched.
   if (!resumed) await checkStarts(req.start_urls, policy);
   const hosts = new Set(req.start_urls.map(u => new URL(u).hostname.toLowerCase()));
@@ -253,6 +259,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // `current` holds { page, late }. A try that ran out of time goes on in the background; the page is tried again, so what the
   // late one adds is dropped. Only its Firecrawl renders count, because they were made.
   const note = (type, ...args) => {
+    if (ended) return;
     const now = current.getStore();
     if (now?.late && type !== 'render_failed' && !(type === 'add' && args[0] === 'firecrawl' && args[1] === 'rendered')) return;
     apply[type](...args); now?.page.fx.push([type, ...args]);
@@ -278,13 +285,15 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   };
   // Handlers run inside perPage(). What a failed attempt added stays with the page until it finishes, as in the report.
   const open = new Map();
+  let endPages; const pagesEnded = new Promise((_, reject) => { endPages = () => reject(new Error('The answer was due.')); }); pagesEnded.catch(() => {});
   const perPage = (handler, limitSecs) => async (ctx, ...rest) => {
+    if (ended) return;
     const key = ctx.request.uniqueKey;
     if (!open.has(key)) open.set(key, newPage());
     const store = open.get(key); const attempt = { page: store, late: false }; let timer;
     const work = current.run(attempt, () => handler(ctx, ...rest));
     try {
-      await (limitSecs ? Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => { attempt.late = true; reject(new Error(`requestHandler timed out after ${limitSecs} seconds`)); }, limitSecs * 1000); })]) : work);
+      await Promise.race([work, pagesEnded, ...(limitSecs ? [new Promise((_, reject) => { timer = setTimeout(() => { attempt.late = true; reject(new Error(`requestHandler timed out after ${limitSecs} seconds`)); }, limitSecs * 1000); })] : [])]);
     } catch (e) { attempt.late = true; work.catch(() => {}); throw e; } finally { clearTimeout(timer); }
     if (!journal) { open.delete(key); inFlight.delete(key); return; }
     open.delete(key);
@@ -400,14 +409,15 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     if (req.mode === 'sitemap') {
       const fromMap = [];
       const maps = { read: new Set(), unread: new Set() };
-      for (const s of req.start_urls) fromMap.push(...await sitemapUrls(s, policy, req.max_pages + 1, keep, fetcher, maps, e => note('failure', { url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' })));
+      for (const s of req.start_urls) fromMap.push(...await sitemapUrls(s, policy, req.max_pages + 1, keep, fetcher, maps, e => note('failure', { url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' }), findBy));
       unreadSitemaps = [...maps.unread].filter(u => !maps.read.has(u)).length;
       seeds = fromMap;
       if (!seeds.length) seeds = req.start_urls;
     } else if (req.mode === 'map') {
       const found = [];
       for (const s of req.start_urls) {
-        const r = await fc.map(s, { limit: Math.min(req.max_pages * 4, 1000) });
+        const left = findBy - Date.now();
+        const r = left <= 0 ? { ok: false, outcome: 'timeout' } : await fc.map(s, { limit: Math.min(req.max_pages * 4, 1000), ...(left < policy.firecrawl.timeoutMs ? { signal: AbortSignal.timeout(left) } : {}) });
         if (r.ok) found.push(...r.links); else note('render_failed', { url: s, outcome: 'map_' + r.outcome });
       }
       note('add', 'firecrawl', 'map_urls', found.length);
@@ -623,20 +633,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   }
   for (const u of seeds) depths.set(keyOf(u), 0);
   await queue.addRequests(todo.map(([url]) => ({ url })));
-  const leftMs = policy.maxSeconds * 1000 - ranBefore;
+  const leftMs = Math.min(policy.maxSeconds * 1000 - ranBefore, stopAt - Date.now());
   if (leftMs <= 0) stoppedReason = 'time_budget';
-  let timer;
-  try {
-    if (leftMs > 0 && pagesLeft > 0 && todo.length) {
-      timer = setTimeout(() => { stoppedReason = 'time_budget'; crawler.stop('time budget reached'); }, leftMs);
-      runStarted = Date.now();
-      await crawler.run();
-    }
-    // A page the limit left out: still in the queue, waiting for a place, or never queued. Error pages take a place too, so
-    // stats.pages_fetched can be below max_pages here.
-    if (!stoppedReason && ((oldJournal && (run.pages >= req.max_pages || skippedCounts.limit)) || held.size || await fetchNext() || [...cut].some(k => !reached.has(k)))) stoppedReason = 'max_pages';
-  } finally {
-    clearTimeout(timer);
+  let timer; let endTimer;
+  const cleanUp = async () => {
     await crawler.destroy();
     await queue.drop().catch(() => {});
     // Crawlee also keeps this crawl's key-value store in a global cache until it is dropped.
@@ -647,6 +647,29 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       bStats.blocked_connections = guardProxy.blocked.length;
       await guardProxy.close();
     }
+  };
+  const giveUp = () => {
+    const unfinished = [...inFlight]; givenUp = unfinished.length;
+    for (const url of unfinished) apply.failure({ url, error: 'not_finished' });
+    ended = true; endPages(); httpClient.release();
+    if (guardProxy) { bStats.blocked_connections = guardProxy.blocked.length; crawler.browserPool.destroy().catch(() => {}); }
+  };
+  let working = null;
+  try {
+    if (leftMs > 0 && pagesLeft > 0 && todo.length) {
+      timer = setTimeout(() => { stoppedReason = 'time_budget'; crawler.stop('time budget reached'); }, leftMs);
+      runStarted = Date.now();
+      working = crawler.run();
+      const cutOff = Number.isFinite(answerBy) && new Promise(r => { endTimer = setTimeout(() => { giveUp(); r(); }, Math.max(0, answerBy - END_MS - Date.now())); });
+      await (cutOff ? Promise.race([working, cutOff]) : working);
+    }
+    // A page the limit left out: still in the queue, waiting for a place, or never queued. Error pages take a place too, so
+    // stats.pages_fetched can be below max_pages here.
+    if (!stoppedReason && ((oldJournal && (run.pages >= req.max_pages || skippedCounts.limit)) || held.size || await fetchNext() || [...cut].some(k => !reached.has(k)))) stoppedReason = 'max_pages';
+  } finally {
+    clearTimeout(timer); clearTimeout(endTimer);
+    if (!ended) await cleanUp();
+    else after(working.catch(() => {}).then(cleanUp));
   }
 
   const capNote = [];
@@ -674,7 +697,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       'Fixed extraction (JSON-LD, microdata, then selectors). Records listing missing_required fields are candidates for LLM fallback.',
       ...(mapFails.length ? [`Firecrawl /v2/map failed for ${mapFails.length} start URL(s) (${[...new Set(mapFails.map(f => f.outcome))].join(', ')}); those sites' URLs were not discovered${mapFellBackToStarts ? ', so only the start URL(s) were crawled, without following links' : ''}.`] : []),
       ...(renderFails.length ? [`Firecrawl failed for ${renderFails.length} page(s) (${[...new Set(renderFails.map(f => f.outcome))].join(', ')}); those pages were not rendered, so JavaScript-built data on them is missing.`] : []),
-      ...(unreadSitemaps ? [`${unreadSitemaps} sitemap(s) or more were not read, or not to their end (at most ${MAX_SITEMAPS} per start URL and 5 MB each, same site only, not packed, and only if the site answers without an error or redirect); pages listed only there were not discovered.`] : []),
+      ...(unreadSitemaps ? [`${unreadSitemaps} sitemap(s) or more were not read, or not to their end (at most ${MAX_SITEMAPS} per start URL and 5 million characters each, same site only, not packed; an error, a redirect or an answer that is no sitemap counts as not read); pages listed only there were not discovered.`] : []),
+      ...(givenUp ? [`The answer was due, so ${givenUp} page(s) still being read were given up; they are listed under failures as not_finished.`] : []),
       ...capNote,
       policy.respectRobots ? 'robots.txt is respected; disallowed pages are listed under refused (skipped_robotsTxt).' : 'robots.txt checking is OFF.',
     ],
