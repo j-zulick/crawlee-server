@@ -75,10 +75,14 @@ the packages above it.
 
 - **Forcing `domutils` with an npm override breaks `cheerio`:** with 4.1.2, about 68 of 145 tests fail, because
   every page fails with `adapter.isTag is not a function`.
-- **Exposure:** it works on crawled pages, so a hostile page can reach it. The time to find links grows with the square of
-  the nesting depth: 0.1 seconds at 20,000 nested elements, 3.3 seconds at 100,000, measured on `cheerio` alone. A related
-  limit: in a local crawl, a page of 10,000 nested elements failed with `Maximum call stack size exceeded` and the rest of
-  the crawl finished. That overflow comes from `domhandler`'s clone step, so updating `domutils` alone would not remove it.
+- **Exposure:** it works on crawled pages, so a hostile page can reach it. The time to find elements grows with the square of
+  the nesting depth, and with the square of the elements that are in no other. In a local crawl, 100,000 nested elements
+  (1.1 MB) held the server for 20 seconds at a time, and 30,000 bare links (0.5 MB) for 35. The parser, `htmlparser2`, also
+  takes time with the square of the depth.
+- **Guard:** a page is given up (`page_too_complex`) while it is downloaded once 100,000 tags are left open, and once parsed
+  if it has more than 10,000 levels or more than 10,000 nodes at the top. What is left is a few seconds for a page just below.
+  From about 2,000 levels on, extraction fails with `Maximum call stack size exceeded`, for that page only. That comes from
+  `domhandler`'s clone step, so updating `domutils` alone would not remove it.
 - **`css-what`** had 3 moderate advisories up to 6.2.2. An override installs 8.1.0, which is outside the range that
   `cheerio-select` 2.1.0 declares (`^6.1.0`). Remove the override once `cheerio-select` allows a fixed version.
 - **Recheck** when `cheerio` or `cheerio-select` publishes a new release.

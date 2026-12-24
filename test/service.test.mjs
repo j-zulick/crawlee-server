@@ -444,3 +444,20 @@ test('reading a hostile sitemap takes time in proportion to its length', async (
     }
   } finally { srv.close(); }
 });
+
+test('a page too deep or too wide to be read in reasonable time is given up, and the crawl goes on', async t => {
+  const link = '<a href="/x">x</a>'; const filler = '<p>Some words.</p>'.repeat(20);
+  const bodies = {
+    '/deep': '<div>'.repeat(20_000) + link, '/deeper': '<div>'.repeat(1_000_000), '/wide': link.repeat(30_000), '/utf16': Buffer.from('<DIV a=1>'.repeat(300_000), 'utf16le'),
+    '/deep-enough': `<html><body>${'<div>'.repeat(500)}${filler}</body></html>`, '/long': `<html><body><ul>${'<li><img src="i.png"><br><a href="/x">x</a></li>'.repeat(20_000)}</ul><p>a < b</p></body></html>`,
+  };
+  const srv = http.createServer((req, res) => { if (req.url === '/robots.txt') { res.statusCode = 404; return res.end(); } res.setHeader('content-type', 'text/html' + (req.url === '/utf16' ? '; charset=utf-16le' : '')); res.end(bodies[req.url]); });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); }); const base = `http://127.0.0.1:${srv.address().port}`;
+  let last = Date.now(); let block = 0; const beat = setInterval(() => { block = Math.max(block, Date.now() - last); last = Date.now(); }, 20); t.after(() => clearInterval(beat));
+  const out = await runCrawl({ start_urls: Object.keys(bodies).map(p => base + p), mode: 'page', concurrency: 1 }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }));
+  assert.deepEqual(out.records.map(r => r.url.slice(base.length)), ['/deep-enough', '/long']);
+  assert.deepEqual(out.failures.map(f => [f.url.slice(base.length), f.error]).sort(), ['/deep', '/deeper', '/utf16', '/wide'].map(p => [p, 'page_too_complex']));
+  assert.ok(block < 5_000, `the server was held for ${block} ms`);
+  const rendered = async p => runCrawl({ start_urls: [base + '/long'], mode: 'page', render: 'always' }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: base }), { firecrawlFetcher: async (_u, { body }) => Response.json({ success: true, data: { rawHtml: bodies[p], metadata: { url: JSON.parse(body).url, statusCode: 200 } } }) });
+  assert.deepEqual((await rendered('/deep')).firecrawl.failures.map(f => f.outcome), ['page_too_complex']);
+});

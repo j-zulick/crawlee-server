@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Security: a page with more than 10,000 levels of nested elements, more than 10,000 elements outside any other, or more than
+  100,000 tags left open is given up at once (`page_too_complex` under `failures`, or under Firecrawl's failures). A hostile
+  page of a megabyte could hold the whole server, `/healthz` included, for a minute.
+- Fix: a running job's `progress.pages_done` no longer counts a page twice when it gave its room to another link late.
+
 ## 2.5.8 — Dec 2026
 
 - Fix (`mode: "crawl"`): when a queued page is refused by robots.txt or redirects to another host, a link that the page limit
