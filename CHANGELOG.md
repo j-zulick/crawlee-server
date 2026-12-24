@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 2.5.4 — Dec 2026
 
+- Fix: `mode: "crawl"` no longer misses pages near `max_depth`. A page that was first found by a longer path, for example
+  because the page with the shorter path answered slowly, kept the longer depth, so its links could be left out without a
+  notice. A page is now fetched only when no unfinished page can still link to it by a shorter path. When a page answers
+  slowly, pages two or more levels below it wait for it, so such a crawl can take longer.
 - Fix (jobs only): after a restart, a job whose journal has a damaged line could miss pages, because later lines leave out
   links that the damaged one held. The journal is now used up to the damaged line, and the pages after it are fetched again.
 
