@@ -1,5 +1,6 @@
 import test from 'node:test';
 import http from 'node:http';
+import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { load } from 'cheerio';
@@ -303,4 +304,18 @@ test('an HTML error page (404, 410) is a failure, not a record, and its links ar
   assert.ok(!hits.includes('/from-error-page'));
   const only = await runCrawl({ start_urls: [base + '/missing'], mode: 'page' }, policy);
   assert.equal(only.status, 'failed'); assert.deepEqual(only.records, []);
+});
+
+test('a site with exactly max_pages pages is crawled without a pause for every page', async t => {
+  // Three levels; every page links to the next level and back to all pages above it, like a menu.
+  const levels = [['/'], ['/a1', '/a2', '/a3', '/a4', '/a5', '/a6'], ['/b1', '/b2', '/b3', '/b4'], ['/c1', '/c2', '/c3', '/c4']];
+  const pages = Object.fromEntries(levels.flatMap((level, d) => level.map(u => [u, [...(levels[d + 1] ?? []), ...levels.slice(0, d + 1).flat()].map(l => `<a href="${l}">p</a>`).join('')])));
+  const server = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('');
+    res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>${pages[req.url]}`);
+  }).listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => { server.closeAllConnections(); server.close(); });
+  const start = `http://127.0.0.1:${server.address().port}/`; const local = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  const timed = async max_pages => { const t0 = Date.now(); const out = await runCrawl({ start_urls: [start], max_pages, max_depth: 3, concurrency: 1 }, local); assert.equal(out.stats.pages_fetched, 15); return Date.now() - t0; };
+  const roomy = await timed(100); const exact = await timed(15);
+  assert.ok(exact < roomy * 2 + 3000, `${exact} ms at the limit, ${roomy} ms without one`);
 });

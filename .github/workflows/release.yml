@@ -14,7 +14,15 @@ concurrency:
   group: release-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 jobs:
+  # The image job builds arm64 under emulation, where the tests crash. They run here on a real arm64 machine instead.
+  arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with: { ref: "${{ github.event.inputs.tag || github.ref }}" }
+      - run: docker build --build-arg TESTS=all --target browser .
   image:
+    needs: arm64
     runs-on: ubuntu-latest
     permissions:
       contents: read

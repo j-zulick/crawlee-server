@@ -1,6 +1,13 @@
 # Changelog
 
-## 2.5.2 — Dec 2026
+## 2.5.3 — Dec 2026
+
+- Fix: a crawl near its page limit no longer pauses a second or more on pages whose links are already queued. A site with
+  exactly `max_pages` pages could take several seconds longer than needed.
+- Release: the tests for arm64 run on a real arm64 machine. Under emulation Node crashed, which stopped the 2.5.2 images.
+- The image check on `main` waits for the release of a newly pinned version. It still fails when a released image is missing.
+
+## 2.5.2 — Dec 2026 (no images were published; use 2.5.3)
 
 - Fix: `stats.stopped` is `max_pages` exactly when the page limit left at least one page the crawl had found untried. It
   could be `null` although pages were left out (404 pages used places and the start page came through Firecrawl), or

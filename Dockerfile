@@ -15,11 +15,18 @@ COPY test ./test
 COPY examples ./examples
 # The full test suite runs inside the build (offline fixtures only): an image that fails it is never produced.
 # The browser crawl tests skip here (no Chromium in this stage); the browser target runs them.
-RUN node --test test/*.test.mjs
+# A build for another processor runs under QEMU, which crashes in Node's compiler ("Illegal instruction"), so there the
+# tests are left out. The release workflow first runs them on a real arm64 machine, with TESTS=all.
+ARG BUILDPLATFORM
+ARG TARGETPLATFORM
+ARG TESTS=native
+RUN if [ "$TESTS" = "all" ] || [ "$BUILDPLATFORM" = "$TARGETPLATFORM" ]; then node --test test/*.test.mjs; fi
 
 # ---- browser image: the same app plus Playwright's Chromium headless shell ----
 FROM node:26-bookworm-slim AS browser
-ARG TARGETARCH
+ARG BUILDPLATFORM
+ARG TARGETPLATFORM
+ARG TESTS=native
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 WORKDIR /app
 # Copying from `build` makes this target depend on it, so the full suite has passed before Chromium is added.
@@ -29,11 +36,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends procps \
  && npx --no-install playwright install --with-deps --only-shell chromium \
  && rm -rf /var/lib/apt/lists/* /root/.cache /tmp/*
 COPY src ./src
-# Browser crawl tests against the installed Chromium. They must run, not skip (CRAWL_BROWSER_REQUIRED=1). Run on amd64
-# only: the arm64 image is built under QEMU, where Chromium is too slow to test reliably; it is the same code and
-# Playwright build for both. `&&` before the cleanup: with `;` a failing test would not fail the build.
+# Browser crawl tests against the installed Chromium, on the same condition as the suite above. They must run, not skip
+# (CRAWL_BROWSER_REQUIRED=1). `&&` before the cleanup: with `;` a failing test would not fail the build.
 COPY test /tmp/test
-RUN if [ "$TARGETARCH" = "amd64" ] || [ -z "$TARGETARCH" ]; then \
+RUN if [ "$TESTS" = "all" ] || [ "$BUILDPLATFORM" = "$TARGETPLATFORM" ]; then \
       cd /app && cp -r /tmp/test ./test && CRAWL_BROWSER_REQUIRED=1 node --test test/browser.test.mjs; \
     fi && rm -rf /app/test /tmp/test
 RUN mkdir -p /var/lib/crawlee-captures /var/lib/crawlee-jobs && chown node:node /var/lib/crawlee-captures /var/lib/crawlee-jobs

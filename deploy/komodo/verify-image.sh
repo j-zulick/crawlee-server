@@ -3,7 +3,7 @@
 # VARIANT=browser checks the -browser image instead (2.3.1+): Chromium sized as in compose.browser.yaml, the page
 # rendered as a mobile device, and the capture's metadata naming the device and fetch method.
 set -euo pipefail
-version=2.5.2
+version=2.5.3
 variant=${VARIANT:-light}
 case "$variant" in
   light) image=ghcr.io/j-zulick/crawlee-server:$version ;;
@@ -21,13 +21,23 @@ cleanup() {
 trap cleanup EXIT
 export CRAWL_TOKEN
 CRAWL_TOKEN=$(openssl rand -hex 32)
-# A pull request that pins a version before its release is published cannot test that image yet. Only that case
-# ("manifest unknown") is skipped on a pull request; any other registry error (outage, rate limit, auth) still fails.
-# After the release, merging the pin to main runs this check again (push trigger), so the new image is verified.
+# A version is pinned here before its images exist: the release is made from main afterwards. Only that case
+# ("manifest unknown") is skipped: on a pull request, and on main while the pinned version is package.json's and has no
+# tag yet. When the release has published the images, the run it starts does the real check. A missing image after the tag,
+# and any other registry error (outage, rate limit, auth), still fails.
 if ! inspect_err=$(docker manifest inspect "$image" 2>&1 >/dev/null); then
-  if [[ "${GITHUB_EVENT_NAME:-}" == pull_request ]] && grep -qiE 'manifest unknown|no such manifest' <<<"$inspect_err"; then
-    echo "::notice::$image is not published yet; skipped on this pull request. It is checked again when the pin reaches main after the release (or re-run this check)."
-    exit 0
+  if grep -qiE 'manifest unknown|no such manifest' <<<"$inspect_err"; then
+    unreleased=no
+    case "${GITHUB_EVENT_NAME:-}" in
+      pull_request) unreleased=yes ;;
+      push)
+        tag=$(git ls-remote --tags origin "refs/tags/v$version")   # an error here ends the script
+        if [[ -z "$tag" && "$(jq -r .version package.json)" == "$version" ]]; then unreleased=yes; fi ;;
+    esac
+    if [[ "$unreleased" == yes ]]; then
+      echo "::notice::$image is not released yet; nothing to check. The run after its release checks it."
+      exit 0
+    fi
   fi
   echo "cannot inspect $image: $inspect_err" >&2; exit 1
 fi
