@@ -429,7 +429,7 @@ test('stopped is null when every page was tried, although menu links were skippe
 });
 
 test('sitemap mode: patterns apply before the page limit, a URL listed twice counts once, and stopped says if pages were left out', async t => {
-  const listed = ['/about', '/help', '/item/1', '/item/1', '/item/2', '/item/3'];
+  const listed = ['/about', '/help', '/item/1', '/item/1', '/item/1/', '/item/1#photos', '/item/1?utm_source=x', '/item/2', '/item/3'];
   const web = http.createServer((req, res) => {
     if (req.url === '/robots.txt') return res.end('');
     if (req.url === '/sitemap.xml') return res.end(`<urlset>${listed.map(p => `<loc>${base + p}</loc>`).join('')}</urlset>`);
@@ -442,4 +442,18 @@ test('sitemap mode: patterns apply before the page limit, a URL listed twice cou
     assert.deepEqual([out.records.length, out.stats.stopped], [want, stopped], `max_pages=${max_pages}`);
     const again = await runCrawl(body, policy, { journal: memoryJournal(whole.saved) }); assert.equal(again.stats.stopped, stopped, 'after a restart');
   }
+});
+
+test('links left out for the page limit: a 2.5.1 journal still reports max_pages, and a journal names at most max_pages + 1000 of them', async t => {
+  const web = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('');
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>${Array.from({ length: 700 }, (_, i) => `<a href="${req.url === '/' ? '' : req.url}/x${i}">p</a>`).join('')}`);
+  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  const base = `http://127.0.0.1:${web.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  const body = { start_urls: [base + '/'], mode: 'crawl', max_pages: 4, max_depth: 3, concurrency: 1 };
+  const whole = memoryJournal([]); assert.equal((await runCrawl(body, policy, { journal: whole })).stats.stopped, 'max_pages');
+  assert.equal(whole.saved.flatMap(l => l.cut ?? []).length, 1004);
+  const old = whole.saved.map(({ cut, ...line }) => line);
+  assert.equal((await runCrawl(body, policy, { journal: memoryJournal(old) })).stats.stopped, 'max_pages');
 });

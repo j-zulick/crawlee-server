@@ -72,7 +72,7 @@ export function validateRequest(body, policy) {
 async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch) {
   const origin = new URL(startUrl).origin;
   const candidates = new URL(startUrl).pathname.endsWith('.xml') ? [startUrl] : [origin + '/sitemap.xml'];
-  const out = new Set(); const seen = new Set();
+  const out = new Map(); const seen = new Set();   // by queue key: /a and /a/ are one page
   while (candidates.length && out.size < cap && seen.size < 10) {
     const sm = candidates.shift(); if (seen.has(sm)) continue; seen.add(sm);
     await checkUrl(sm, policy);
@@ -83,11 +83,11 @@ async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch) {
     for (const l of locs) {
       let lu; try { lu = new URL(l); } catch { continue; }
       if (lu.origin !== origin) continue;
-      if (/\.xml(\.gz)?$/i.test(lu.pathname) && /<sitemapindex/i.test(xml)) candidates.push(lu.href); else if (keep(lu.href)) out.add(lu.href);
+      if (/\.xml(\.gz)?$/i.test(lu.pathname) && /<sitemapindex/i.test(xml)) candidates.push(lu.href); else if (keep(lu.href) && !out.has(keyOf(lu.href))) out.set(keyOf(lu.href), lu.href);
       if (out.size >= cap) break;
     }
   }
-  return [...out];
+  return [...out.values()];
 }
 
 const globToRe = g => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/?#]*').replace(/\u0000/g, '.*') + '$');
@@ -190,6 +190,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // repeats links to pages that are being fetched or done, and Crawlee skips those for the limit too.
   const cut = new Set(past.flatMap(l => l.cut ?? [])); const savedCut = new Set(cut);
   const reached = new Set(past.slice(1).map(l => l.key));
+  // Enough left-out links to outnumber the pages a job can still try; more would only make the journal large.
+  const maxSavedCut = req.max_pages + 1000;
   const note = (type, ...args) => { apply[type](...args); current.getStore()?.fx.push([type, ...args]); };
   const queued = (url, depth) => {
     if (!journal) return;
@@ -215,7 +217,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     open.delete(key);
     // A link already in a saved line is not saved again, or every page would repeat the site's menu.
     const links = [...store.links].filter(([k, l]) => l.times > 0 && !savedLinks.has(k)).map(([k, l]) => [l.url, depths.get(k)]);
-    const left = [...store.cut].filter(k => !savedCut.has(k));
+    const left = [...store.cut].filter(k => !savedCut.has(k)).slice(0, Math.max(0, maxSavedCut - savedCut.size));
     await save({ key, links, ...(left.length ? { cut: left } : {}) }, store);
     if (store.fx.every(e => e[0] !== 'duplicate')) { for (const [u] of links) savedLinks.add(keyOf(u)); for (const k of left) savedCut.add(k); }   // a duplicate's line can be dropped
   };
@@ -223,6 +225,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // duplicate adds its URL to the record and the journal must keep the record without it.
   const replay = structuredClone(past.flatMap(l => l.fx));
   for (const [type, ...args] of [...replay.filter(e => e[0] !== 'duplicate'), ...replay.filter(e => e[0] === 'duplicate')]) apply[type](...args);
+  // A journal from 2.5.1 or older counts the links left out but does not name them.
+  const cutUnknown = !!skippedCounts.limit && !past.some(l => l.cut);
   if (resumed) await journal.replace(past);
 
   // Fetch one page through Firecrawl's browser. Returns { $, finalUrl } or null (and records why).
@@ -532,7 +536,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     }
     // A page the limit left out: still in the queue, waiting for a place, or never queued. Error pages take a place too, so
     // stats.pages_fetched can be below max_pages here.
-    if (!stoppedReason && (waiting.length || await fetchNext() || [...cut].some(k => !reached.has(k)))) stoppedReason = 'max_pages';
+    if (!stoppedReason && (cutUnknown || waiting.length || await fetchNext() || [...cut].some(k => !reached.has(k)))) stoppedReason = 'max_pages';
   } finally {
     clearTimeout(timer);
     await crawler.destroy();
