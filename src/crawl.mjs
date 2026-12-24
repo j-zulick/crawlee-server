@@ -73,14 +73,25 @@ export function validateRequest(body, policy) {
 // read to their end, and those known but not read so while there was room for more URLs. An error ends the reading, not the
 // crawl: the URLs found so far are kept.
 const MAX_SITEMAPS = 10;
+// The start tag of a sitemap's root element as [prefix, name]. A comment can name either element, so comments are skipped.
+function sitemapRoot(xml) {
+  const tag = /<!--|<([\w-]{1,30}:)?(urlset|sitemapindex)\b/gi; let closed = true;
+  for (let m; (m = tag.exec(xml));) {
+    if (m[0] !== '<!--') return [m[1] ?? '', m[2].toLowerCase()];
+    const end = closed ? xml.indexOf('-->', tag.lastIndex) : -1;
+    if (end < 0) closed = false; else tag.lastIndex = end + 3;
+  }
+  return ['', ''];
+}
 async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch, maps, onError) {
   const start = new URL(startUrl); start.hash = ''; const { origin } = start;
-  const candidates = [start.pathname.endsWith('.xml') ? start.href : origin + '/sitemap.xml'];
+  const candidates = new Set([start.pathname.endsWith('.xml') ? start.href : origin + '/sitemap.xml']);   // grows while it is read
   const out = new Map(); const seen = new Set();   // by queue key: /a and /a/ are one page
   const unread = new Set();
   try {
-    while (candidates.length && out.size < cap && seen.size < MAX_SITEMAPS) {
-      const sm = candidates.shift(); if (seen.has(sm)) continue; seen.add(sm); unread.add(sm);
+    for (const sm of candidates) {
+      if (out.size >= cap || seen.size >= MAX_SITEMAPS) break;
+      seen.add(sm); unread.add(sm);
       await checkUrl(sm, policy);
       const res = await fetcher(sm, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': policy.userAgent } });
       if (!res.ok) continue;
@@ -88,20 +99,20 @@ async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch, maps, o
       if (text.length === xml.length && /<([\w-]{1,30}:)?(urlset|sitemapindex|loc)\b/i.test(xml)) { maps.read.add(sm); unread.delete(sm); }   // else cut, packed or no sitemap
       // <loc> without a prefix or with the root element's own; <image:loc> is not a page. No part of the pattern can run past
       // the next `<`, so its time grows with the length of the text only.
-      const [, prefix = '', root = ''] = /<([\w-]{1,30}:)?(urlset|sitemapindex)\b/i.exec(xml) ?? []; const index = /^sitemapindex$/i.test(root);
+      const [prefix, root] = sitemapRoot(xml); const index = root === 'sitemapindex';
       const loc = new RegExp(`<(?:${prefix})?loc>([^<]*)(?:<!\\[CDATA\\[([^<]*?)\\]\\]>\\s*)?</(?:${prefix})?loc\\s*>`, 'gi');
       const locs = [...xml.matchAll(loc)].map(m => (m[2] ?? m[1].replace(/&amp;/g, '&')).trim()).filter(l => l && !/\s/.test(l));
       for (const l of locs) {
         let lu; try { lu = new URL(l); } catch { continue; }
         if (index) lu.hash = '';   // every entry of an index is a sitemap, whatever its name
         if (lu.origin !== origin) { if (index) unread.add(lu.href); continue; }
-        if (index) candidates.push(lu.href); else if (keep(lu.href) && !out.has(keyOf(lu.href))) out.set(keyOf(lu.href), lu.href);
+        if (index) candidates.add(lu.href); else if (keep(lu.href) && !out.has(keyOf(lu.href))) out.set(keyOf(lu.href), lu.href);
         if (out.size >= cap) break;
       }
     }
   } catch (e) { onError(e); }
   // When the page limit is reached first, stats.stopped says so.
-  if (out.size < cap) for (const u of [...unread, ...candidates.filter(u => !seen.has(u))]) maps.unread.add(u);
+  if (out.size < cap) for (const u of [...unread, ...[...candidates].filter(u => !seen.has(u))]) maps.unread.add(u);
   return [...out.values()];
 }
 

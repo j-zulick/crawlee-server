@@ -422,6 +422,8 @@ test('sitemap mode reads prefixed and CDATA sitemaps, leaves image addresses alo
   assert.deepEqual(await run({ '/sitemap.xml': `<sm:urlset xmlns:sm="x"><sm:url><sm:loc>BASE/a</sm:loc>${image}</sm:url></sm:urlset>` }), [['/a'], []], 'prefix');
   assert.deepEqual(await run({ '/sitemap.xml': '<urlset><url><loc><![CDATA[BASE/a?x=1&y=2]]></loc></url><url><loc>\n<![CDATA[ BASE/b?f[0]=1 ]]>\n</loc></url></urlset>' }), [['/a?x=1&y=2', '/b?f[0]=1'], []], 'CDATA');
   assert.deepEqual(await run({ '/sitemap.xml': '<s:sitemapindex><s:sitemap><s:loc><![CDATA[BASE/one.xml]]></s:loc></s:sitemap><s:sitemap><s:loc>BASE/maps?p=2</s:loc></s:sitemap></s:sitemapindex>', '/one.xml': '<urlset><loc>BASE/a</loc></urlset>', '/maps?p=2': '<urlset><loc>BASE/b</loc></urlset>' }), [['/a', '/b'], []], 'an index holds sitemaps only, whatever their names');
+  assert.deepEqual(await run({ '/sitemap.xml': '<!-- listed in the <sitemapindex> at /index.xml --><urlset><loc>BASE/a</loc></urlset>' }), [['/a'], []], 'a comment that names an index');
+  assert.deepEqual(await run({ '/sitemap.xml': '<!-- a <urlset> --><!-- <x:urlset> --><s:sitemapindex><s:loc>BASE/one.xml</s:loc></s:sitemapindex>', '/one.xml': '<!-- never closed <urlset><loc>BASE/a</loc></urlset>' }), [['/a'], []], 'comments that name a url set');
   assert.deepEqual((await run({}, ['/gone.xml', '/gone.xml#x', 'HTTP://BASE/gone.xml']))[1], [1], 'one missing sitemap in three spellings');
   const index = `<sitemapindex>${Array.from({ length: 10 }, (_, i) => `<loc>BASE/s${i}.xml#n</loc>`).join('')}</sitemapindex>`;
   const maps = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`/s${i}.xml`, `<urlset><loc>BASE/p${i}</loc></urlset>`]));
@@ -432,7 +434,7 @@ test('reading a hostile sitemap takes time in proportion to its length', async (
   const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }); const size = 4_000_000; const gap = ' '.repeat(size);
   const srv = http.createServer((req, res) => res.end()); await new Promise(r => srv.listen(0, '127.0.0.1', r)); const base = `http://127.0.0.1:${srv.address().port}`;
   try {
-    for (const part of ['<loc><![CDATA[', '<loc><![CDATA[a]]>', '<loc><![CDATA[]', '<loc>', '<loc>a</', `<loc>${gap}<x>`, `<loc><![CDATA[a]]>${gap}<x>`, `<loc>a</loc${gap}`, `<loc><![CDATA[${']'.repeat(size)}`, '<' + 'a'.repeat(size), '<a:'.repeat(1000)]) {
+    for (const part of ['<loc><![CDATA[', '<loc><![CDATA[a]]>', '<loc><![CDATA[]', '<loc>', '<loc>a</', `<loc>${gap}<x>`, `<loc><![CDATA[a]]>${gap}<x>`, `<loc>a</loc${gap}`, `<loc><![CDATA[${']'.repeat(size)}`, '<' + 'a'.repeat(size), '<a:'.repeat(1000), '<!--', '<!-- -->', `<sitemapindex><loc>${base}/m?1</loc>`, `<sitemapindex><loc>${base}/m.xml</loc>`]) {
       const from = Date.now();
       await runCrawl({ start_urls: [base + '/'], mode: 'sitemap', max_pages: 3 }, policy, { fetcher: async () => new Response('<urlset>' + part.repeat(Math.ceil(size / part.length))) });
       assert.ok(Date.now() - from < 5_000, `${part.slice(0, 20)}: ${Date.now() - from} ms`);
