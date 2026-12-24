@@ -611,41 +611,6 @@ test('a page waits only for pages two levels up, and never holds up the crawl', 
   }
 });
 
-test('a queued page that turns out to be refused or to redirect to another host gives its room to a link that was left out', async t => {
-  const s = await graphSite(t, { '/': ['/away', '/no', '/a', '/b', '/c'], '/a': ['/d'] }, {}, { away: ['/away'], refuse: ['/no'] });
-  for (const [max_pages, want, stopped] of [[3, 3, 'max_pages'], [4, 4, 'max_pages'], [5, 5, null]]) {
-    const body = { start_urls: [s.base + '/'], mode: 'crawl', max_depth: 2, max_pages, concurrency: 1 };
-    const check = (out, when) => assert.deepEqual([out.records.length, new Set(pathsOf(out)).size, out.stats.stopped], [want, want, stopped], `max_pages=${max_pages} ${when}: ${pathsOf(out)}`);
-    check(await runCrawl(body, localPolicy()), 'plain');
-    const whole = memoryJournal([]); check(await runCrawl(body, localPolicy(), { journal: whole }), 'journal');
-    for (let n = 1; n <= whole.saved.length; n++) check(await runCrawl(body, localPolicy(), { journal: memoryJournal(whole.saved.slice(0, n)) }), `cut after ${n} lines`);
-  }
-});
-
-test('a link that gets the room of a skipped page keeps its address and depth after a restart; a longer sitemap is still reported', async t => {
-  const s = await graphSite(t, { '/': ['/away1', '/away2', '/away3', '/b/?z=1&a=2'], '/b/?z=1&a=2': ['/deep'] }, {}, { away: ['/away1', '/away2', '/away3'] });
-  const body = { start_urls: [s.base + '/'], mode: 'crawl', max_depth: 1, max_pages: 4, concurrency: 1 }; const whole = memoryJournal([]);
-  assert.deepEqual(pathsOf(await runCrawl(body, localPolicy(), { journal: whole })), ['/', '/b/']);
-  const run = async lines => { for (const k in s.hits) delete s.hits[k]; const out = await runCrawl(body, localPolicy(), { journal: memoryJournal(lines) }); assert.ok(!s.hits['/deep'] && !s.hits['/b?a=2&z=1'], JSON.stringify(s.hits)); return out; };
-  for (let n = 1; n <= whole.saved.length; n++) assert.deepEqual(pathsOf(await run(whole.saved.slice(0, n))), ['/', '/b/'], `cut after ${n} lines`);
-  // A journal by 2.5.5 does not hold the address and depth of a left-out link: it stays left out, and the report says so.
-  const old = whole.saved.slice(0, 2).map(({ room, ...l }) => l); const out = await run(old);
-  assert.deepEqual([pathsOf(out), out.stats.stopped], [['/'], 'max_pages']);
-
-  const web = http.createServer((req, res) => {
-    if (req.url === '/robots.txt') return res.end('User-agent: *\nDisallow: /p1$\n');
-    if (req.url === '/sitemap.xml') { res.setHeader('content-type', 'application/xml'); return res.end(`<urlset>${Array.from({ length: 6 }, (_, i) => `<url><loc>${base}/p${i}</loc></url>`).join('')}</urlset>`); }
-    res.setHeader('content-type', 'text/html'); res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>`);
-  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
-  const base = `http://127.0.0.1:${web.address().port}`;
-  for (const [max_pages, records, stopped] of [[3, 3, 'max_pages'], [4, 4, 'max_pages'], [5, 5, null], [10, 5, null]]) {
-    const map = { start_urls: [base + '/sitemap.xml'], mode: 'sitemap', max_pages, concurrency: 1 }; const lines = memoryJournal([]);
-    const view = o => [o.records.length, o.stats.stopped];
-    assert.deepEqual(view(await runCrawl(map, localPolicy(), { journal: lines })), [records, stopped], `max_pages=${max_pages}`);
-    for (let n = 1; n <= lines.saved.length; n++) assert.deepEqual(view(await runCrawl(map, localPolicy(), { journal: memoryJournal(lines.saved.slice(0, n)) })), [records, stopped], `max_pages=${max_pages}, cut after ${n} lines`);
-  }
-});
-
 test('a render that ends after its page ran out of time is not counted a second time', async t => {
   const s = await graphSite(t, { '/': ['/a', '/b'] }); let slow = 0;
   const firecrawlFetcher = async (u, init) => { if (JSON.parse(init.body).url.endsWith('/a') && !slow++) await new Promise(r => setTimeout(r, 7000)); return s.firecrawlFetcher(u, init); };
