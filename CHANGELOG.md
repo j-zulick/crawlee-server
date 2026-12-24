@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.5.7 — Dec 2026
+
+- `mode: "sitemap"`: `limitations` now says how many sitemaps were not read, or not to their end. At most 10 are read for a
+  start URL (a sitemap index counts as one), and 5 MB of each. Sitemaps on another site, packed ones (`.gz`) and those that
+  answer with an error or a redirect are not read either. Before, the pages listed there were missing without a notice.
+- Fix: when one sitemap of an index can't be reached, the pages found in the sitemaps before it are still crawled.
+- `/healthz` shows `memory`, four numbers in MB: the server process, its JavaScript heap, the whole container (Chromium
+  included) and the container's limit. The last two are `null` where they can't be read.
+- Correction to the 2.5.6 notes below: how long after its time budget a crawl can return.
+
 ## 2.5.6 — Dec 2026
 
 - Fix: a site that never answers and keeps the connection open no longer holds its crawl in memory. The connection is closed
@@ -8,7 +18,8 @@
   robots.txt of other hosts it links to, 30 seconds for each.
 - Fix: a page whose Firecrawl render took longer than the time for a page was counted twice in `stats.pages_fetched`. A page
   now gets the Firecrawl time limit on top of its own 30 seconds, and what a try adds after its time is up is dropped.
-  With Firecrawl on, a crawl can therefore return up to 75 seconds after its time budget (30 before) at default settings.
+  With Firecrawl on, a page can therefore take up to 75 seconds after its download (30 before), and a crawl can return
+  about 95 seconds or more after its time budget (about 50 before) at default settings.
 
 ## 2.5.5 — Dec 2026
 

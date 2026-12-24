@@ -25,7 +25,7 @@ the page was fetched. One container, one token, safe against requests to private
 ```bash
 docker run -d --name crawlee-server -p 127.0.0.1:8794:8794 \
   -e CRAWL_TOKEN="$(openssl rand -hex 32 | tee crawl.token)" \
-  ghcr.io/j-zulick/crawlee-server:2.5.6
+  ghcr.io/j-zulick/crawlee-server:2.5.7
 
 curl -s localhost:8794/v1/crawl -H "Authorization: Bearer $(cat crawl.token)" -H 'Content-Type: application/json' -d '{
   "start_urls": ["https://books.toscrape.com/catalogue/category/books/poetry_23/index.html"],
@@ -48,7 +48,7 @@ Browser mode with device views (2.3.0) needs the `-browser` image, which adds Ch
 [docs/BROWSER.md](docs/BROWSER.md)):
 
 ```bash
-docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.5.6-browser
+docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.5.7-browser
 # then, for example:
 #   { "start_urls": ["https://example.com/listings"], "mode": "page", "render": "browser", "device": "mobile" }
 ```
@@ -164,7 +164,8 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 
 ## Security
 
-- Bind it to localhost or a private network; `/healthz` is the only route without the token.
+- Bind it to localhost or a private network; `/healthz` is the only route without the token. It shows the version, the
+  settings in use, the crawl counts and memory in MB, nothing about what was crawled.
 - Container: read-only filesystem, no Linux capabilities, memory/CPU/process limits (see `compose.yaml`). The
   `-browser` image needs 2 GB, 1 GB of shared memory and an init process; the light image stays at 768 MB.
 - Report issues privately: [SECURITY.md](SECURITY.md).

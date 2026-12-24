@@ -116,7 +116,7 @@ test('the page limit and the time limit cover the whole job, not each start', as
   const slow = await site(t, { n: 60, delayMs: 500, duplicate: false }); const env = { CRAWL_MAX_SECONDS: '8', CRAWL_MAX_CONCURRENCY: '1' };
   srv = await boot(t, dir, env);
   const timed = await srv.submit({ ...request(slow.base), max_pages: 40, concurrency: 1 });
-  await srv.pagesDone(timed, 4); await srv.stop('SIGKILL');
+  await srv.pagesDone(timed, 8); await srv.stop('SIGKILL');
   const used = Math.max(...readFileSync(join(dir, timed + '.journal'), 'utf8').trim().split('\n').map(l => JSON.parse(l).r || 0));
   srv = await boot(t, dir, env);
   const q = await srv.ended(timed);

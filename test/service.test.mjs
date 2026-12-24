@@ -2,6 +2,9 @@ import test from 'node:test';
 import http from 'node:http';
 import { queryObjects } from 'node:v8';
 import { once } from 'node:events';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { load } from 'cheerio';
@@ -9,7 +12,7 @@ import { CheerioCrawler } from '@crawlee/cheerio';
 import { KeyValueStore } from '@crawlee/core';
 import { startFixture, makeVin } from './fixture-site.mjs';
 import { runCrawl, crawlPolicy, releasableClient, LimitedClient, validateRequest, BadRequest } from '../src/crawl.mjs';
-import { createServer } from '../src/server.mjs';
+import { createServer, memory } from '../src/server.mjs';
 import { checkUrl, isPrivateIp, UrlRefused } from '../src/ssrf.mjs';
 import { parsePrice, parseMileage, vinChecksumValid, extractVehicle, extractGeneric } from '../src/extract.mjs';
 
@@ -354,4 +357,47 @@ test('a site that never answers does not hold the connection after the time limi
   await assert.rejects(client.sendRequest(new Request(`http://127.0.0.1:${server.address().port}/`), { timeoutMillis: 200 }), { name: 'TimeoutError' });
   assert.ok(Date.now() - t0 < 900, 'the request ends at its own limit');
   assert.equal(await Promise.race([closed.then(() => 'closed'), delay(10_000, 'open')]), 'closed');
+});
+
+test('sitemap mode says how many sitemaps were not read to their end', async t => {
+  const child = i => `/sm-${i}.xml`; let count = 12; const gone = new Set(); let pad = ''; let extra = ''; let dead = -2;
+  const srv = http.createServer((req, res) => {
+    const base = `http://${req.headers.host}`; const i = Number(/^\/sm-(\d+)\.xml$/.exec(req.url)?.[1] ?? -1);
+    if (req.url === '/sitemap.xml') return res.end(`<sitemapindex>${Array.from({ length: count }, (_, k) => `<loc>${base + child(k)}</loc>`).join('')}${extra}</sitemapindex>`);
+    if (i === dead) return req.socket.destroy();
+    if (gone.has(i)) { res.statusCode = 500; return res.end(); }
+    if (i >= 0) return res.end(`<urlset>${pad}<loc>${base}/page/${i}</loc></urlset>`);
+    if (req.url === '/robots.txt') { res.statusCode = 404; return res.end(); }
+    res.setHeader('content-type', 'text/html'); res.end('<title>Page</title>');
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => srv.close());
+  const base = `http://127.0.0.1:${srv.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  const run = async (max_pages, start = ['/']) => {
+    const out = await runCrawl({ start_urls: start.map(p => base + p), mode: 'sitemap', max_pages }, policy);
+    return [out.stats.pages_fetched, out.limitations.filter(l => l.includes('sitemap(s)')).map(l => parseInt(l, 10))];
+  };
+  assert.deepEqual(await run(50), [9, [3]], 'the index and nine of its twelve sitemaps are read');
+  assert.deepEqual(await run(5), [5, []], 'the page limit was reached first: stats.stopped tells that');
+  assert.deepEqual(await run(50, ['/', '/a']), [9, [3]], 'two start URLs of one site: each sitemap counts once');
+  assert.deepEqual(await run(50, ['/', child(9), child(10), child(11)]), [12, []], 'left out for one start URL, read for another');
+  count = 4; assert.deepEqual(await run(50), [4, []], 'all read');
+  extra = '<loc>https://other.test/sm.xml</loc>'; assert.deepEqual(await run(50), [4, [1]], 'a sitemap on another site'); extra = '';
+  dead = 2; assert.deepEqual(await run(50), [2, [2]], 'no connection to the third: the pages of the first two are kept'); dead = -2;
+  gone.add(2); assert.deepEqual(await run(50), [3, [1]], 'one answers with an error');
+  gone.clear(); count = 1; pad = ' '.repeat(5_000_000); assert.deepEqual(await run(50), [1, [1]], 'cut at 5 MB: only the start URL is left');
+});
+
+test('/healthz shows memory as numbers only', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cgroup-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const none = await memory(join(dir, 'absent'));
+  assert.deepEqual([none.container_mb, none.limit_mb], [null, null]);
+  for (const [f, text] of [['memory.current', '314572800\n'], ['memory.max', '2147483648\n'], ['memory.stat', 'anon 1\ninactive_file 104857600\nactive_file 5\n']]) writeFileSync(join(dir, f), text);
+  const some = await memory(dir);
+  assert.deepEqual([some.container_mb, some.limit_mb], [200, 2048]);
+  assert.ok(some.heap_mb > 0 && some.process_mb >= some.heap_mb);
+  writeFileSync(join(dir, 'memory.max'), 'max\n'); assert.equal((await memory(dir)).limit_mb, null);
+  const srv = createServer({ env: { CRAWL_TOKEN: 'x'.repeat(32) } }); await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => srv.close());
+  const { memory: m } = await (await fetch(`http://127.0.0.1:${srv.address().port}/healthz`)).json();
+  assert.deepEqual(Object.keys(m), ['process_mb', 'heap_mb', 'container_mb', 'limit_mb']);
+  for (const v of Object.values(m)) assert.ok(v === null || Number.isInteger(v));
 });
