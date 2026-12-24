@@ -94,7 +94,8 @@ const globToRe = g => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').re
 
 // impit keeps a listener on the abort signal of every request whose body is read as a stream, and Node keeps such a signal,
 // with the whole crawl behind it, for as long as it has a listener. Requests here get a signal of their own, also
-// for their time limit; release() cuts the links to Crawlee's signals and the timers when the crawl is over.
+// for their time limit; release() cuts the links to Crawlee's signals and the timers when the crawl is over,
+// and ends what is still downloading: a robots.txt, for example, can outlast the page that asked for it.
 export function releasableClient(client = new ImpitHttpClient()) {
   const links = new Set();
   return {
@@ -103,7 +104,7 @@ export function releasableClient(client = new ImpitHttpClient()) {
       const own = new AbortController(); const abort = () => own.abort(signal.reason);
       const timer = timeoutMillis && setTimeout(() => own.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), timeoutMillis).unref();
       signal?.addEventListener('abort', abort, { once: true });
-      links.add(() => { clearTimeout(timer); signal?.removeEventListener('abort', abort); });
+      links.add(() => { clearTimeout(timer); signal?.removeEventListener('abort', abort); own.abort(); });
       return client.sendRequest(request, { ...options, signal: own.signal });
     },
     release() { for (const cut of links) cut(); links.clear(); },

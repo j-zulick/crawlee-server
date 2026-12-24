@@ -8,7 +8,7 @@ import { load } from 'cheerio';
 import { CheerioCrawler } from '@crawlee/cheerio';
 import { KeyValueStore } from '@crawlee/core';
 import { startFixture, makeVin } from './fixture-site.mjs';
-import { runCrawl, crawlPolicy, validateRequest, BadRequest } from '../src/crawl.mjs';
+import { runCrawl, crawlPolicy, releasableClient, validateRequest, BadRequest } from '../src/crawl.mjs';
 import { createServer } from '../src/server.mjs';
 import { checkUrl, isPrivateIp, UrlRefused } from '../src/ssrf.mjs';
 import { parsePrice, parseMileage, vinChecksumValid, extractVehicle, extractGeneric } from '../src/extract.mjs';
@@ -330,4 +330,18 @@ test('a finished crawl does not stay in memory', async t => {
   // Timers can hold a crawl that just ended a little longer, and Crawlee keeps one object of the last crawl.
   let left; for (let i = 0; i < 60 && (left = count()) > 1; i++) await delay(1000);
   assert.ok(left <= 1, `${left} objects of finished crawls are still in memory`);
+});
+
+test('a download that outlasts its crawl is ended with it; time limits and cancelling still work', async t => {
+  const server = http.createServer((req, res) => { res.write('#'); const timer = setInterval(() => res.write('#'), 20); res.on('close', () => { clearInterval(timer); server.emit('ended'); }); }).listen(0, '127.0.0.1');
+  await once(server, 'listening'); t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = `http://127.0.0.1:${server.address().port}/`; const start = (client, options) => client.sendRequest(new Request(url), options);
+  const stopped = { 'the crawl ends': [{ timeoutMillis: 60_000 }, client => client.release()], 'its time is up': [{ timeoutMillis: 300 }, () => {}] };
+  const cancel = new AbortController(); stopped['it is cancelled'] = [{ signal: cancel.signal, timeoutMillis: 60_000 }, () => cancel.abort(Error('stop'))];
+  for (const [why, [options, act]] of Object.entries(stopped)) {
+    const client = releasableClient(); const ended = once(server, 'ended', { signal: AbortSignal.timeout(10_000) });
+    const response = await start(client, options); const body = assert.rejects(response.text(), why); act(client);
+    await ended; await body; client.release();
+  }
+  assert.throws(() => start(releasableClient(), { signal: cancel.signal }), /stop/);
 });

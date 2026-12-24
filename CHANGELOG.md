@@ -4,6 +4,8 @@
 
 - Fix: memory of a finished crawl is freed. Before, every crawl stayed in memory until the server restarted (more than half
   a megabyte for a crawl of six small pages), so a server that ran for a long time could run out of memory.
+  One case is left: when a site never answers a request and keeps the connection open, that crawl is freed only once the
+  site closes the connection.
 - Note on 2.5.4: when a page is so slow that the time budget runs out, pages two or more levels below it that waited for it
   are not fetched. `stats.stopped` is `time_budget` then.
 
