@@ -73,8 +73,8 @@ the packages above it.
 |---|---|---|---|---|
 | `domutils` | 3.2.2 | 2 high: [GHSA-42h4-gpjh-8xhf](https://github.com/advisories/GHSA-42h4-gpjh-8xhf), [GHSA-67qx-9g9r-35qr](https://github.com/advisories/GHSA-67qx-9g9r-35qr); 4 moderate: [GHSA-qx47-vpjg-465w](https://github.com/advisories/GHSA-qx47-vpjg-465w), [GHSA-f3vc-4w2g-4762](https://github.com/advisories/GHSA-f3vc-4w2g-4762), [GHSA-5pwf-qwq7-cwxj](https://github.com/advisories/GHSA-5pwf-qwq7-cwxj), [GHSA-pvqx-4ghw-x6gp](https://github.com/advisories/GHSA-pvqx-4ghw-x6gp) | after 4.0.2 (4.1.2 tested) | `cheerio` 1.2.0 (latest) allows `^3.2.2`; 3.2.2 is the last 3.x |
 
-- **Forcing `domutils` with an npm override breaks `cheerio`:** with 4.1.2, 68 of 145 tests fail, most of them with
-  `adapter.isTag is not a function`.
+- **Forcing `domutils` with an npm override breaks `cheerio`:** with 4.1.2, about 68 of 145 tests fail, because
+  every page fails with `adapter.isTag is not a function`.
 - **Exposure:** it works on crawled pages, so a hostile page can reach it. The time to find links grows with the square of
   the nesting depth: 0.1 seconds at 20,000 nested elements, 3.3 seconds at 100,000, measured on `cheerio` alone. A related
   limit: in a local crawl, a page of 10,000 nested elements failed with `Maximum call stack size exceeded` and the rest of
