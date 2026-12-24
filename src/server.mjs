@@ -2,6 +2,7 @@
 // research gateway is the only intended caller. Token: CRAWL_TOKEN_FILE (owner-only file).
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { runCrawl, crawlPolicy, validateRequest, checkStarts, BadRequest } from './crawl.mjs';
 import { UrlRefused } from './ssrf.mjs';
@@ -11,6 +12,16 @@ import { DEVICE_NAMES } from './browser.mjs';
 import { JobRunner, jobsPolicy, isJobId } from './jobs.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
+// Memory in MB for /healthz, numbers only. The container figures cover Chromium too and leave out file cache the kernel can
+// drop, as `docker stats` does. They are null where there is no cgroup v2, or no limit.
+export async function memory(dir = '/sys/fs/cgroup') {
+  const mb = n => Number.isFinite(n) && n >= 0 ? Math.round(n / 1048576) : null;
+  const read = f => readFile(dir + '/' + f, 'utf8').catch(() => '');
+  const [current, max, stat] = await Promise.all(['memory.current', 'memory.max', 'memory.stat'].map(read));
+  const { rss, heapUsed } = process.memoryUsage(); const cache = Number(/^inactive_file (\d+)$/m.exec(stat)?.[1] ?? 0);
+  return { process_mb: mb(rss), heap_mb: mb(heapUsed), container_mb: mb(parseInt(current, 10) - cache), limit_mb: mb(parseInt(max, 10)) };
+}
 
 export function createServer({ env = process.env, crawl = runCrawl } = {}) {
   const base = crawlPolicy(env);
@@ -69,7 +80,7 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
 
   const server = http.createServer(async (req, res) => {
     try {
-      if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true, version: VERSION, firecrawl: !!policy.firecrawl, browser: policy.browser ? { devices: DEVICE_NAMES } : false, robots: policy.respectRobots ? 'respected' : 'ignored', running, queued: waiters.length, served, ...(jobs && { jobs: jobs.counts() }) });
+      if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true, version: VERSION, memory: await memory(), firecrawl: !!policy.firecrawl, browser: policy.browser ? { devices: DEVICE_NAMES } : false, robots: policy.respectRobots ? 'respected' : 'ignored', running, queued: waiters.length, served, ...(jobs && { jobs: jobs.counts() }) });
       const clientId = resolveClient(req);
       if (!clientId) return send(res, 401, { error: 'unauthorized' });
       if (req.method === 'GET' && req.url.startsWith('/v1/captures/')) return await serveCapture(req, res, clientId);

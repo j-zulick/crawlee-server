@@ -69,17 +69,19 @@ export function validateRequest(body, policy) {
   };
 }
 
-// The sitemap's URLs that pass `keep`, each once, at most `cap`.
+// The sitemap's URLs that pass `keep`, each once, at most `cap`, and how many sitemaps were not read, or not to their end,
+// although there was room for more URLs.
+const MAX_SITEMAPS = 10;
 async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch) {
   const origin = new URL(startUrl).origin;
   const candidates = new URL(startUrl).pathname.endsWith('.xml') ? [startUrl] : [origin + '/sitemap.xml'];
-  const out = new Map(); const seen = new Set();   // by queue key: /a and /a/ are one page
-  while (candidates.length && out.size < cap && seen.size < 10) {
+  let unread = 0; const out = new Map(); const seen = new Set();   // by queue key: /a and /a/ are one page
+  while (candidates.length && out.size < cap && seen.size < MAX_SITEMAPS) {
     const sm = candidates.shift(); if (seen.has(sm)) continue; seen.add(sm);
     await checkUrl(sm, policy);
     const res = await fetcher(sm, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': policy.userAgent } });
-    if (!res.ok) continue;
-    const xml = (await res.text()).slice(0, 5_000_000);
+    if (!res.ok) { unread++; continue; }
+    const text = await res.text(); const xml = text.slice(0, 5_000_000); if (text.length > xml.length) unread++;
     const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map(m => m[1].replace(/&amp;/g, '&'));
     for (const l of locs) {
       let lu; try { lu = new URL(l); } catch { continue; }
@@ -88,7 +90,8 @@ async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch) {
       if (out.size >= cap) break;
     }
   }
-  return [...out.values()];
+  // When the page limit is reached first, stats.stopped says so.
+  return { urls: [...out.values()], unread: out.size < cap ? unread + new Set(candidates.filter(u => !seen.has(u))).size : 0 };
 }
 
 const globToRe = g => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/?#]*').replace(/\u0000/g, '.*') + '$');
@@ -384,11 +387,14 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const pagesLeft = req.max_pages - new Set(past.slice(1).filter(l => !l.skipped).map(l => l.key)).size;
   let seeds = req.start_urls;
   const keep = u => wanted(u) && isDetail(u);
-  let mapFellBackToStarts = false;
+  let mapFellBackToStarts = false; let unreadSitemaps = 0;
   const discover = async () => {
     if (req.mode === 'sitemap') {
       const fromMap = [];
-      for (const s of req.start_urls) fromMap.push(...await sitemapUrls(s, policy, req.max_pages + 1, keep, fetcher).catch(e => { note('failure', { url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' }); return []; }));
+      for (const s of req.start_urls) {
+        const { urls, unread } = await sitemapUrls(s, policy, req.max_pages + 1, keep, fetcher).catch(e => { note('failure', { url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' }); return { urls: [], unread: 0 }; });
+        fromMap.push(...urls); unreadSitemaps += unread;
+      }
       seeds = fromMap;
       if (!seeds.length) seeds = req.start_urls;
     } else if (req.mode === 'map') {
@@ -405,14 +411,14 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       }
     }
   };
-  if (resumed) { seeds = past[0].seeds; mapFellBackToStarts = !!past[0].starts; }
+  if (resumed) { seeds = past[0].seeds; mapFellBackToStarts = !!past[0].starts; unreadSitemaps = Number(past[0].unread) || 0; }
   else {
     const found = newPage();
     await current.run({ page: found }, discover);
     const unique = new Set(); seeds = seeds.filter(u => { const k = keyOf(u); return !unique.has(k) && unique.add(k); });
     const left = seeds.splice(req.max_pages).map(keyOf);
     for (const k of left) cut.add(k);
-    await save({ seeds, cut: left, starts: mapFellBackToStarts }, found);
+    await save({ seeds, cut: left, starts: mapFellBackToStarts, ...(unreadSitemaps ? { unread: unreadSitemaps } : {}) }, found);
   }
 
   // perPage() ends a page at this limit, so Crawlee's own is only a backstop. A Firecrawl render gets its time on top.
@@ -660,6 +666,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       'Fixed extraction (JSON-LD, microdata, then selectors). Records listing missing_required fields are candidates for LLM fallback.',
       ...(mapFails.length ? [`Firecrawl /v2/map failed for ${mapFails.length} start URL(s) (${[...new Set(mapFails.map(f => f.outcome))].join(', ')}); those sites' URLs were not discovered${mapFellBackToStarts ? ', so only the start URL(s) were crawled, without following links' : ''}.`] : []),
       ...(renderFails.length ? [`Firecrawl failed for ${renderFails.length} page(s) (${[...new Set(renderFails.map(f => f.outcome))].join(', ')}); those pages were not rendered, so JavaScript-built data on them is missing.`] : []),
+      ...(unreadSitemaps ? [`${unreadSitemaps} sitemap(s) were not read, or not to their end (at most ${MAX_SITEMAPS} per start URL and 5 MB each, or the site answered with an error); pages listed only there were not discovered.`] : []),
       ...capNote,
       policy.respectRobots ? 'robots.txt is respected; disallowed pages are listed under refused (skipped_robotsTxt).' : 'robots.txt checking is OFF.',
     ],
