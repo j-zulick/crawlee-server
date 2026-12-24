@@ -424,6 +424,9 @@ test('sitemap mode reads prefixed and CDATA sitemaps, leaves image addresses alo
   assert.deepEqual(await run({ '/sitemap.xml': '<s:sitemapindex><s:sitemap><s:loc><![CDATA[BASE/one.xml]]></s:loc></s:sitemap><s:sitemap><s:loc>BASE/maps?p=2</s:loc></s:sitemap></s:sitemapindex>', '/one.xml': '<urlset><loc>BASE/a</loc></urlset>', '/maps?p=2': '<urlset><loc>BASE/b</loc></urlset>' }), [['/a', '/b'], []], 'an index holds sitemaps only, whatever their names');
   assert.deepEqual(await run({ '/sitemap.xml': '<!-- listed in the <sitemapindex> at /index.xml --><urlset><loc>BASE/a</loc></urlset>' }), [['/a'], []], 'a comment that names an index');
   assert.deepEqual(await run({ '/sitemap.xml': '<!-- a <urlset> --><!-- <x:urlset> --><s:sitemapindex><s:loc>BASE/one.xml</s:loc></s:sitemapindex>', '/one.xml': '<!-- never closed <urlset><loc>BASE/a</loc></urlset>' }), [['/a'], []], 'comments that name a url set');
+  for (const comment of ['<!-->', '<!--->', '<!-- x --!>', '<!-- x ', '<!-- not a <urlset> --!>']) {
+    assert.deepEqual(await run({ '/sitemap.xml': `${comment}<s:sitemapindex><s:loc>BASE/one.xml</s:loc><!-- end --></s:sitemapindex>`, '/one.xml': `${comment}<s:urlset><s:loc>BASE/a</s:loc><!-- end --></s:urlset>` }), [['/a'], []], `malformed comment ${comment}`);
+  }
   assert.deepEqual((await run({}, ['/gone.xml', '/gone.xml#x', 'HTTP://BASE/gone.xml']))[1], [1], 'one missing sitemap in three spellings');
   const index = `<sitemapindex>${Array.from({ length: 10 }, (_, i) => `<loc>BASE/s${i}.xml#n</loc>`).join('')}</sitemapindex>`;
   const maps = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`/s${i}.xml`, `<urlset><loc>BASE/p${i}</loc></urlset>`]));

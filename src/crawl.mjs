@@ -74,14 +74,17 @@ export function validateRequest(body, policy) {
 // crawl: the URLs found so far are kept.
 const MAX_SITEMAPS = 10;
 // The start tag of a sitemap's root element as [prefix, name]. A comment can name either element, so comments are skipped.
+// They end as in HTML, `<!-->` and `--!>` included. If one that never ends seems to hold the root, an index anywhere counts first.
 function sitemapRoot(xml) {
-  const tag = /<!--|<([\w-]{1,30}:)?(urlset|sitemapindex)\b/gi; let closed = true;
+  const tag = /<!--|<([\w-]{1,30}:)?(urlset|sitemapindex)\b/gi; const commentEnd = /--!?>/g; let closed = true;
   for (let m; (m = tag.exec(xml));) {
     if (m[0] !== '<!--') return [m[1] ?? '', m[2].toLowerCase()];
-    const end = closed ? xml.indexOf('-->', tag.lastIndex) : -1;
-    if (end < 0) closed = false; else tag.lastIndex = end + 3;
+    if (!closed) continue;
+    commentEnd.lastIndex = tag.lastIndex - 2;   // the dashes of `<!--` can also be those of its end
+    if (commentEnd.test(xml)) tag.lastIndex = commentEnd.lastIndex; else closed = false;
   }
-  return ['', ''];
+  const m = /<([\w-]{1,30}:)?(sitemapindex)\b/i.exec(xml) ?? /<([\w-]{1,30}:)?(urlset)\b/i.exec(xml);
+  return m ? [m[1] ?? '', m[2].toLowerCase()] : ['', ''];
 }
 async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch, maps, onError) {
   const start = new URL(startUrl); start.hash = ''; const { origin } = start;
