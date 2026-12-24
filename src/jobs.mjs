@@ -24,9 +24,22 @@ export function jobsPolicy(env = {}) {
   return Object.freeze({ dir, maxQueued: int(env.CRAWL_JOBS_MAX_QUEUED, 10), maxStored: int(env.CRAWL_JOBS_MAX_STORED, 100), ttlDays: int(env.CRAWL_JOBS_TTL_DAYS, 7) });
 }
 
-// Whole lines only: a line cut off by a crash, or damaged, is left out and its page is fetched again.
+// starts: one { start, stuck } per start of the job; `stuck` is the number of starts just before it without a finished page
+// (counted from the order of the lines for 2.5.3 and older). lines: the crawl's lines up to the first one cut off by a crash
+// or damaged. Later lines rely on the ones before them, so their pages are fetched again too. stuck: starts since the last
+// finished page, counted over every readable line, so damage does not make a job that got on look stuck.
 const isLine = l => !!l && typeof l === 'object' && (typeof l.start === 'string' || (Array.isArray(l.fx) && l.fx.every(Array.isArray) && (Array.isArray(l.seeds) || typeof l.key === 'string')));
-const parseLines = text => text.split('\n').flatMap(l => { try { const o = JSON.parse(l); return isLine(o) ? [o] : []; } catch { return []; } });
+const parseJournal = text => {
+  const starts = []; const lines = []; let stuck = 0; let damaged = false;
+  for (const l of text.split('\n')) {
+    let o = null; try { o = JSON.parse(l); } catch {}
+    if (!isLine(o)) { damaged = true; continue; }
+    if (o.start) { starts.push(o); stuck = (Number.isInteger(o.stuck) ? o.stuck : stuck) + 1; continue; }
+    if (o.key) stuck = 0;
+    if (!damaged) lines.push(o);
+  }
+  return { starts, lines, stuck };
+};
 
 // Reads a regular file of a bounded size. A link, pipe or device in the directory is refused instead of followed.
 const MAX_FILE_BYTES = 100_000_000;
@@ -77,7 +90,7 @@ export class JobRunner {
   }
 
   async #read(id, ext) { try { return JSON.parse(await readOwn(this.#path(id, ext))); } catch { return null; } }
-  async #lines(id) { try { return parseLines(await readOwn(this.#path(id, 'journal'))); } catch (e) { if (e.code === 'ENOENT') return []; throw e; } }
+  async #journal(id) { try { return parseJournal(await readOwn(this.#path(id, 'journal'))); } catch (e) { if (e.code === 'ENOENT') return parseJournal(''); throw e; } }
 
   async #load() {
     const names = await readdir(this.cfg.dir);
@@ -86,20 +99,15 @@ export class JobRunner {
       const id = f.slice(0, 48);
       const meta = await this.#read(id, 'job.json');
       // One damaged job must not hide the others.
-      const lines = await this.#lines(id).catch(() => null);
-      if (meta?.job_id !== id || !meta.request || typeof meta.created_at !== 'string' || !lines) { console.error('job_unreadable', id); continue; }
+      const saved = await this.#journal(id).catch(() => null);
+      if (meta?.job_id !== id || !meta.request || typeof meta.created_at !== 'string' || !saved) { console.error('job_unreadable', id); continue; }
       const end = await this.#read(id, 'result.json');   // a damaged result counts as none: the job runs again
       if (end && Number.isFinite(Date.parse(end.finished_at)) && (end.result || end.error)) {
         await rm(this.#path(id, 'journal'), { force: true }).catch(() => {});   // left when the stop came right after the result was saved
         this.#jobs.set(id, { meta, status: end.error ? 'failed' : 'finished', startedAt: end.started_at, finishedAt: end.finished_at, starts: end.starts });
-      } else this.#jobs.set(id, { meta, status: 'queued', ...this.#progress(lines) });
+      } else this.#jobs.set(id, { meta, status: 'queued', startedAt: saved.starts[0]?.start ?? null, starts: saved.starts.length, ...progressOf(saved.lines) });
     }
     await this.sweep();
-  }
-
-  #progress(lines) {
-    const starts = lines.filter(l => l.start);
-    return { startedAt: starts[0]?.start ?? null, starts: starts.length, ...progressOf(lines) };
   }
 
   counts() { const n = { queued: 0, running: 0 }; for (const j of this.#jobs.values()) if (j.status in n) n[j.status]++; return n; }
@@ -150,22 +158,22 @@ export class JobRunner {
     const { job_id: id, crawl_id: crawlId, client_id: clientId, request } = job.meta;
     let file = null; let outcome;
     try {
-      const lines = await this.#lines(id);
-      let stuck = 0; for (const l of lines) stuck = l.start ? stuck + 1 : l.key ? 0 : stuck;   // starts since the last finished page
+      const saved = await this.#journal(id); const { stuck } = saved;
       // The start is saved first, so a job that kills the server is counted.
-      const starts = [...lines.filter(l => l.start), { start: new Date().toISOString() }];
+      const starts = [...saved.starts, { start: new Date().toISOString(), stuck }];
       Object.assign(job, { status: 'running', startedAt: starts[0].start, starts: starts.length });
       if (stuck >= MAX_STARTS_WITHOUT_PROGRESS) { job.starts--; outcome = { error: 'restart_limit' }; }
       else {
         const body = ls => ls.map(l => JSON.stringify(l) + '\n').join('');
         const rewrite = async ls => { await file?.close(); file = null; await this.#put(id, 'journal', body(ls)); file = await open(this.#path(id, 'journal'), 'a', 0o600); };
-        const pageLines = lines.filter(l => !l.start);
-        await rewrite([...lines, starts.at(-1)]);
+        // The starts since the last finished page stay last, as 2.5.3 and older count them.
+        const keep = ls => rewrite([...starts.slice(0, -(stuck + 1)), ...ls, ...starts.slice(-(stuck + 1))]);
+        await keep(saved.lines);
         let tail = Promise.resolve(); let broken = false;
         const journal = {
-          crawlId, lines: pageLines,
-          // Keeps only the lines the crawl could replay. The starts since the last finished page stay last.
-          replace: ls => { Object.assign(job, progressOf(ls)); return rewrite([...starts.slice(0, -(stuck + 1)), ...ls, ...starts.slice(-(stuck + 1))]); },
+          crawlId, lines: saved.lines,
+          // Keeps only the lines the crawl could replay.
+          replace: ls => { Object.assign(job, progressOf(ls)); return keep(ls); },
           // One write at a time. After a failed write nothing more is saved; the crawl goes on in memory.
           append: line => (tail = tail.then(async () => {
             if (line.key) { job.pages++; job.records += recordsIn(line); }

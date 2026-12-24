@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fix (jobs only): after a restart, a job whose journal has a damaged line could miss pages, because later lines leave out
+  links that the damaged one held. The journal is now used up to the damaged line, and the pages after it are fetched again.
+
 ## 2.5.3 — Dec 2026
 
 - Fix: a crawl near its page limit no longer pauses a second or more on pages whose links are already queued. A site with

@@ -168,7 +168,7 @@ test('journal lines that cannot be replayed are dropped, everything else is kept
   assert.deepEqual(usableLines([seeds, dup, rec]), [seeds, dup, rec]);
   assert.deepEqual(usableLines([rec, dup]), [], 'nothing can be replayed without the start list');
   for (const bad of [null, 5, { ...rec, fx: 5 }, { ...rec, fx: [null] }, { ...rec, fx: [['add', '__proto__', 'x', 1]] }, { ...rec, fx: [['add', 'run', '__proto__', 1]] }, { ...rec, fx: [['constructor']] },
-    { ...rec, fx: [['record', null, null]] }, { ...rec, links: 'x' }, { ...rec, links: [['not a url', 1]] }, { ...rec, key: 'nope' }]) assert.deepEqual(usableLines([seeds, bad]), [seeds], JSON.stringify(bad));
+    { ...rec, fx: [['record', null, null]] }, { ...rec, links: 'x' }, { ...rec, links: [['not a url', 1]] }, { ...rec, key: 'nope' }]) assert.deepEqual(usableLines([seeds, bad, rec]), [seeds], JSON.stringify(bad));
   assert.equal({}.x, undefined);
 });
 
@@ -523,4 +523,41 @@ test('pages that finish while an earlier line is being written do not save the m
   assert.equal((await runCrawl(body, policy, { journal: slow })).stats.stopped, 'max_pages');
   const cut = slow.saved.flatMap(l => l.cut ?? []); assert.equal(new Set(cut).size, cut.length, 'each name is saved once'); assert.ok(cut.includes(base + '/extra'));
   assert.equal((await runCrawl(body, policy, { journal: memoryJournal(slow.saved) })).stats.stopped, 'max_pages');
+});
+
+test('a damaged journal line loses no page, although later lines leave out the links it held', async t => {
+  const web = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('');
+    res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>${['/a', '/b', '/c'].map(u => `<a href="${u}">p</a>`).join('')}`);
+  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  const base = `http://127.0.0.1:${web.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  const body = { start_urls: [base + '/'], mode: 'crawl', max_pages: 20, max_depth: 2, concurrency: 2 }; const fx = [['add', 'run', 'pages', 1]];
+  // /b finished while the start page was still being stored, so its line holds the links that both pages have.
+  const lines = [{ seeds: [base + '/'], cut: [], fx: [], t: 1, r: 0 }, { key: base + '/b', fx, links: ['/a', '/b', '/c'].map(u => [base + u, 1]), t: 2, r: 1 }, { key: base, fx, links: [], t: 3, r: 2 }];
+  for (const damage of [l => l, l => ({ ...l, links: 'x' }), () => null]) {
+    const journal = memoryJournal([lines[0], damage(lines[1]), lines[2]]); const out = await runCrawl(body, policy, { journal });
+    assert.deepEqual([out.stats.pages_fetched, out.records.length, out.stats.stopped], [4, damage(lines[1]) === lines[1] ? 2 : 4, null]);
+    assert.deepEqual(new Set(usableLines(journal.saved).slice(1).map(l => l.key)), new Set(['', '/a', '/b', '/c'].map(u => base + u)));
+  }
+});
+
+test('a job that got on at every start is not taken for stuck when an early journal line is damaged; a stuck one still is', async t => {
+  const dir = tempDir(t); const ID = c => c.repeat(48);
+  const seeds = { seeds: ['http://a.test/'], cut: [], fx: [], t: 1, r: 0 }; const page = p => ({ key: 'http://a.test' + p, fx: [], links: [], t: 1, r: 1 });
+  const S = n => ({ start: `2026-12-01T00:00:0${n}.000Z` }); const early = [S(1), S(2), S(3)]; const late = [page('/b'), page('/c'), S(4)];
+  const put = (id, lines) => { writeFileSync(join(dir, id + '.job.json'), JSON.stringify({ job_id: id, crawl_id: 'c', client_id: clientIdFromToken(TOKEN), created_at: new Date().toISOString(), request: OK })); writeFileSync(join(dir, id + '.journal'), lines.map(l => (typeof l === 'string' ? l : JSON.stringify(l)) + '\n').join('')); };
+  put(ID('a'), [...early, '{"see', page(''), ...late]);
+  put(ID('b'), [...early, seeds, '{"key', ...late]);
+  put(ID('c'), [...early, seeds, { ...page(''), links: [5] }, ...late]);   // whole JSON, damaged content: found by the crawl
+  put(ID('d'), [S(1), seeds, page(''), { ...S(2), stuck: 0 }, { ...S(3), stuck: 1 }, { ...S(4), stuck: 2 }, '{"key']);
+  const ran = {}; const crawl = async (_b, _p, { journal }) => {
+    await journal.replace(usableLines(journal.lines)); const id = 'abcd'[Object.keys(ran).length]; ran[id] = readFileSync(join(dir, ID(id) + '.journal'), 'utf8'); return { status: 'ok' };
+  };
+  const { ended } = await serve(t, { CRAWL_JOBS_DIR: dir }, crawl);
+  for (const id of ['a', 'b', 'c']) { const j = await ended(ID(id)); assert.deepEqual([j.status, j.restarts], ['finished', 4], id); }
+  assert.equal((await ended(ID('d'))).error, 'restart_limit');
+  // The server stops again before a page is finished: the file each run left behind must not look stuck either.
+  const dir2 = tempDir(t); for (const id of ['a', 'b', 'c']) { writeFileSync(join(dir2, ID(id) + '.job.json'), readFileSync(join(dir, ID(id) + '.job.json'))); writeFileSync(join(dir2, ID(id) + '.journal'), ran[id]); }
+  const again = await serve(t, { CRAWL_JOBS_DIR: dir2 }, async () => ({ status: 'ok' }));
+  for (const id of ['a', 'b', 'c']) assert.equal((await again.ended(ID(id))).status, 'finished', id);
 });
