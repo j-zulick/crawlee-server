@@ -68,11 +68,12 @@ export function validateRequest(body, policy) {
   };
 }
 
-async function sitemapUrls(startUrl, policy, cap, fetcher = fetch) {
+// The sitemap's URLs that pass `keep`, each once, at most `cap`.
+async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch) {
   const origin = new URL(startUrl).origin;
   const candidates = new URL(startUrl).pathname.endsWith('.xml') ? [startUrl] : [origin + '/sitemap.xml'];
-  const out = []; const seen = new Set();
-  while (candidates.length && out.length < cap && seen.size < 10) {
+  const out = new Set(); const seen = new Set();
+  while (candidates.length && out.size < cap && seen.size < 10) {
     const sm = candidates.shift(); if (seen.has(sm)) continue; seen.add(sm);
     await checkUrl(sm, policy);
     const res = await fetcher(sm, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': policy.userAgent } });
@@ -82,11 +83,11 @@ async function sitemapUrls(startUrl, policy, cap, fetcher = fetch) {
     for (const l of locs) {
       let lu; try { lu = new URL(l); } catch { continue; }
       if (lu.origin !== origin) continue;
-      if (/\.xml(\.gz)?$/i.test(lu.pathname) && /<sitemapindex/i.test(xml)) candidates.push(lu.href); else out.push(lu.href);
-      if (out.length >= cap) break;
+      if (/\.xml(\.gz)?$/i.test(lu.pathname) && /<sitemapindex/i.test(xml)) candidates.push(lu.href); else if (keep(lu.href)) out.add(lu.href);
+      if (out.size >= cap) break;
     }
   }
-  return out;
+  return [...out];
 }
 
 const globToRe = g => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/?#]*').replace(/\u0000/g, '.*') + '$');
@@ -125,9 +126,9 @@ export async function checkStarts(startUrls, policy) {
 
 const keyOf = url => new QueuedRequest({ url }).uniqueKey;
 
-// Journal lines (docs/JOBS.md): one { seeds, fx, t } once discovery is done, then one { key, fx, links, t, r } per
-// finished page. Drops what cannot be replayed: damaged lines, and a page recorded as a duplicate of a listing whose own
-// page never finished. Dropped pages are fetched again.
+// Journal lines (docs/JOBS.md): one { seeds, cut, fx, t } once discovery is done, then one { key, fx, links, cut, t, r } per
+// finished page. `cut` holds the keys of links left out for the page limit. Drops what cannot be replayed: damaged lines,
+// and a page recorded as a duplicate of a listing whose own page never finished. Dropped pages are fetched again.
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const isName = v => typeof v === 'string' && !(v in Object.prototype);
 const FX = {
@@ -138,10 +139,11 @@ const FX = {
   duplicate: (key, url) => typeof key === 'string' && typeof url === 'string',
 };
 const replayable = l => Array.isArray(l?.fx) && l.fx.every(e => Array.isArray(e) && Object.hasOwn(FX, e[0]) && FX[e[0]](...e.slice(1)));
+const cutOk = l => l.cut === undefined || (Array.isArray(l.cut) && l.cut.every(k => typeof k === 'string'));
 export function usableLines(lines) {
-  const seeds = lines.find(l => Array.isArray(l?.seeds) && l.seeds.every(u => URL.canParse(u)) && replayable(l));
+  const seeds = lines.find(l => Array.isArray(l?.seeds) && l.seeds.every(u => URL.canParse(u)) && cutOk(l) && replayable(l));
   if (!seeds) return [];
-  const pages = lines.filter(l => typeof l?.key === 'string' && URL.canParse(l.key) && replayable(l) && Array.isArray(l.links) && l.links.every(x => Array.isArray(x) && URL.canParse(x[0]) && Number.isInteger(x[1])));
+  const pages = lines.filter(l => typeof l?.key === 'string' && URL.canParse(l.key) && replayable(l) && Array.isArray(l.links) && l.links.every(x => Array.isArray(x) && URL.canParse(x[0]) && Number.isInteger(x[1])) && cutOk(l));
   const listings = new Set(pages.flatMap(l => l.fx.filter(e => e[0] === 'record' && e[2]).map(e => e[2])));
   return [seeds, ...pages.filter(l => l.fx.every(e => e[0] !== 'duplicate' || listings.has(e[1])))];
 }
@@ -181,9 +183,13 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // What the page being handled has added so far. `links` maps each link it queued to { url, times }: Crawlee refuses links
   // one by one (page limit, robots.txt), and only links it accepted at least once belong in the journal.
   const current = new AsyncLocalStorage();
-  const newPage = () => ({ fx: [], links: new Map() });
+  const newPage = () => ({ fx: [], links: new Map(), cut: new Set() });
   const depths = new Map(past.flatMap(l => l.links ?? []).map(([u, d]) => [keyOf(u), d]));   // the depth each link was first queued at
   const savedLinks = new Set(depths.keys());
+  // Pages the page limit left out: `cut` holds every link or seed skipped for it, `reached` every page that was tried. A menu
+  // repeats links to pages that are being fetched or done, and Crawlee skips those for the limit too.
+  const cut = new Set(past.flatMap(l => l.cut ?? [])); const savedCut = new Set(cut);
+  const reached = new Set(past.slice(1).map(l => l.key));
   const note = (type, ...args) => { apply[type](...args); current.getStore()?.fx.push([type, ...args]); };
   const queued = (url, depth) => {
     if (!journal) return;
@@ -209,8 +215,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     open.delete(key);
     // A link already in a saved line is not saved again, or every page would repeat the site's menu.
     const links = [...store.links].filter(([k, l]) => l.times > 0 && !savedLinks.has(k)).map(([k, l]) => [l.url, depths.get(k)]);
-    await save({ key, links }, store);
-    if (store.fx.every(e => e[0] !== 'duplicate')) for (const [u] of links) savedLinks.add(keyOf(u));   // a duplicate's line can be dropped
+    const left = [...store.cut].filter(k => !savedCut.has(k));
+    await save({ key, links, ...(left.length ? { cut: left } : {}) }, store);
+    if (store.fx.every(e => e[0] !== 'duplicate')) { for (const [u] of links) savedLinks.add(keyOf(u)); for (const k of left) savedCut.add(k); }   // a duplicate's line can be dropped
   };
   // Replay: a duplicate can be saved before the listing it repeats, so duplicates go last. Replayed on copies, because a
   // duplicate adds its URL to the record and the journal must keep the record without it.
@@ -286,6 +293,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       else note('refused', { url: request.url, reason: 'skipped_' + reason });
     };
     const store = current.getStore();
+    if (reason === 'limit') { const k = request.uniqueKey ?? keyOf(request.url); cut.add(k); store?.cut.add(k); }
     if (store) {
       const link = store.links.get(keyOf(request.url));
       if (link) link.times = reason === 'limit' ? link.times - 1 : 0;
@@ -304,12 +312,13 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // Crawlee counts pages per run, so a resumed job gets what is left. Pages skipped by robots.txt never counted.
   const pagesLeft = req.max_pages - new Set(past.slice(1).filter(l => !l.skipped).map(l => l.key)).size;
   let seeds = req.start_urls;
+  const keep = u => wanted(u) && isDetail(u);
   let mapFellBackToStarts = false;
   const discover = async () => {
     if (req.mode === 'sitemap') {
       const fromMap = [];
-      for (const s of req.start_urls) fromMap.push(...await sitemapUrls(s, policy, req.max_pages, fetcher).catch(e => { note('failure', { url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' }); return []; }));
-      seeds = fromMap.filter(u => wanted(u) && isDetail(u));
+      for (const s of req.start_urls) fromMap.push(...await sitemapUrls(s, policy, req.max_pages + 1, keep, fetcher).catch(e => { note('failure', { url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' }); return []; }));
+      seeds = fromMap;
       if (!seeds.length) seeds = req.start_urls;
     } else if (req.mode === 'map') {
       const found = [];
@@ -318,7 +327,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         if (r.ok) found.push(...r.links); else note('render_failed', { url: s, outcome: 'map_' + r.outcome });
       }
       note('add', 'firecrawl', 'map_urls', found.length);
-      seeds = [...new Set(found)].filter(u => wanted(u) && isDetail(u));
+      seeds = found.filter(keep);
       if (!seeds.length) {
         seeds = req.start_urls;
         mapFellBackToStarts = true;
@@ -329,7 +338,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   else {
     const found = newPage();
     await current.run(found, discover);
-    await save({ seeds: seeds.slice(0, req.max_pages), starts: mapFellBackToStarts }, found);
+    seeds = [...new Map(seeds.map(u => [keyOf(u), u])).values()];
+    const left = seeds.splice(req.max_pages).map(keyOf);
+    for (const k of left) cut.add(k);
+    await save({ seeds, ...(left.length ? { cut: left } : {}), starts: mapFellBackToStarts }, found);
   }
 
   // render=browser: the same queue, limits, robots.txt and extraction, fetched by Chromium as the chosen device.
@@ -479,14 +491,14 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     for (;;) {
       const next = await fetchNext(options);
       if (!next || places.has(next.uniqueKey)) return next;
-      if (places.size < Math.max(1, pagesLeft)) { places.add(next.uniqueKey); return next; }
+      if (places.size < Math.max(1, pagesLeft)) { places.add(next.uniqueKey); reached.add(next.uniqueKey); return next; }
       waiting.push(next);
     }
   };
   // A resumed job marks its finished pages as handled, so a link to one of them is not fetched again.
   const done = new Set(past.slice(1).map(l => l.key));
   if (done.size) await queue.addRequests([...done].map(key => Object.assign(new QueuedRequest({ url: key, uniqueKey: key }), { handledAt: new Date().toISOString() })));
-  let todo = [...seeds.slice(0, req.max_pages).map(u => [u, 0]), ...past.slice(1).flatMap(l => l.links)].filter(([u]) => !done.has(keyOf(u)));
+  let todo = [...seeds.map(u => [u, 0]), ...past.slice(1).flatMap(l => l.links)].filter(([u]) => !done.has(keyOf(u)));
   // Crawlee asks a host for its robots.txt before the page's own address check. In a new crawl the start URLs were checked
   // by then; after a restart the settings, DNS or journal may have changed, so every URL is checked before it is queued.
   if (resumed) {
@@ -502,7 +514,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       }
       if (!verdicts.get(origin)) { allowed.push([u, depth]); continue; }
       if (settled.has(keyOf(u))) continue;
-      settled.add(keyOf(u));
+      settled.add(keyOf(u)); reached.add(keyOf(u));
       const own = newPage(); current.run(own, () => note('failure', { url: u, error: verdicts.get(origin) }));
       await save({ key: keyOf(u), links: [] }, own);
     }
@@ -518,6 +530,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       runStarted = Date.now();
       await crawler.run();
     }
+    // A page the limit left out: still in the queue, waiting for a place, or never queued. Error pages take a place too, so
+    // stats.pages_fetched can be below max_pages here.
+    if (!stoppedReason && (waiting.length || await fetchNext() || [...cut].some(k => !reached.has(k)))) stoppedReason = 'max_pages';
   } finally {
     clearTimeout(timer);
     await crawler.destroy();
@@ -528,8 +543,6 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       await guardProxy.close();
     }
   }
-  // Error pages take a place but are not in run.pages; links left out for the page limit show that it was reached.
-  if (!stoppedReason && (run.pages >= req.max_pages || skippedCounts.limit)) stoppedReason = 'max_pages';
 
   const capNote = [];
   if (cap.problem) capNote.push(`Page capture was requested but could not be written (${cap.problem}); records were returned without capture fields${cap.stored ? ' for the pages after the failure' : ''}.`);

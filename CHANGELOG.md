@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.2 — Dec 2026
+
+- Fix: `stats.stopped` is `max_pages` exactly when the page limit left at least one page the crawl had found untried. It
+  could be `null` although pages were left out (404 pages used places and the start page came through Firecrawl), or
+  `max_pages` although every page was fetched (a menu repeats links, or a site has exactly `max_pages` pages).
+- Fix: `mode: "sitemap"` applies `include_patterns` and `exclude_patterns` before `max_pages`. Before, a sitemap that lists
+  other pages first could use up the limit, and matching pages were missed. A URL listed twice counts once.
+
 ## 2.5.1 — Dec 2026
 
 - Fix: an HTML page answered with 404, 410 or another 4xx is now a failure (`http_404`), as in browser mode, and no longer

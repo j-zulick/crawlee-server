@@ -410,3 +410,36 @@ test('a job whose files cannot be written keeps its progress and is tried again 
   const second = await serve(t, { CRAWL_JOBS_DIR: dir }, async (_b, _p, { journal }) => { seen = journal.lines.length; return { status: 'ok' }; });
   assert.equal((await second.ended(id)).status, 'finished'); assert.equal(seen, 1);
 });
+
+test('stopped is null when every page was tried, although menu links were skipped for the limit; the same after a cut', async t => {
+  const web = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('');
+    if (['/p3', '/p4'].includes(req.url)) { res.writeHead(302, { location: `http://localhost:${web.address().port}/away` }); return res.end(); }
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>${[0, 1, 2, 3, 4].map(i => `<a href="/p${i}">p</a>`).join('')}`);
+  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  const base = `http://127.0.0.1:${web.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1,localhost' });
+  for (const [max_pages, stopped] of [[6, null], [3, 'max_pages']]) {
+    const body = { start_urls: [base + '/'], mode: 'crawl', max_pages, concurrency: 1 };
+    const plain = await runCrawl(body, policy); assert.equal(plain.stats.stopped, stopped);
+    if (!stopped) assert.ok(plain.stats.links_not_followed.limit > 0, 'the case needs links skipped for the limit');
+    const whole = memoryJournal([]); await runCrawl(body, policy, { journal: whole });
+    for (let n = 0; n <= whole.saved.length; n++) assert.equal((await runCrawl(body, policy, { journal: memoryJournal(whole.saved.slice(0, n)) })).stats.stopped, stopped, `max_pages=${max_pages} cut after ${n} lines`);
+  }
+});
+
+test('sitemap mode: patterns apply before the page limit, a URL listed twice counts once, and stopped says if pages were left out', async t => {
+  const listed = ['/about', '/help', '/item/1', '/item/1', '/item/2', '/item/3'];
+  const web = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('');
+    if (req.url === '/sitemap.xml') return res.end(`<urlset>${listed.map(p => `<loc>${base + p}</loc>`).join('')}</urlset>`);
+    res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>`);
+  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  const base = `http://127.0.0.1:${web.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  for (const [max_pages, want, stopped] of [[2, 2, 'max_pages'], [3, 3, null], [10, 3, null]]) {
+    const body = { start_urls: [base + '/'], mode: 'sitemap', include_patterns: [base + '/item/*'], max_pages };
+    const whole = memoryJournal([]); const out = await runCrawl(body, policy, { journal: whole });
+    assert.deepEqual([out.records.length, out.stats.stopped], [want, stopped], `max_pages=${max_pages}`);
+    const again = await runCrawl(body, policy, { journal: memoryJournal(whole.saved) }); assert.equal(again.stats.stopped, stopped, 'after a restart');
+  }
+});

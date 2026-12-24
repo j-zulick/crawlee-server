@@ -315,3 +315,15 @@ test('links from a page recovered through Firecrawl do not take the crawl over m
     assert.equal(out.stats.pages_fetched, 6, `concurrency ${concurrency}`); assert.equal(out.stats.records, 6); assert.equal(out.stats.stopped, 'max_pages');
   }
 });
+
+test('stopped is max_pages when the limit left pages out, also when 404 pages used places after a recovered start page', async t => {
+  const page = links => `<title>Page</title><p>${'Some words. '.repeat(30)}</p>${links}`;
+  const links = n => Array.from({ length: n }, (_, i) => `<a href="/p${i}">p</a>`).join('');
+  const s = await errorSite(t, url => (url === '/' ? 403 : url === '/p2' ? 404 : 200), page(''), url => ({ rawHtml: page(links(20)), metadata: { url, statusCode: 200 } }));
+  for (const concurrency of [1, 3, 5]) {
+    const out = await runCrawl({ start_urls: [s.base + '/'], max_pages: 6, concurrency }, policyWith('http://127.0.0.1:1'), { firecrawlFetcher: s.firecrawlFetcher });
+    assert.equal(out.stats.pages_fetched, 5, `concurrency ${concurrency}`); assert.equal(out.stats.stopped, 'max_pages', `concurrency ${concurrency}`);
+    const all = await runCrawl({ start_urls: [s.base + '/'], max_pages: 21, concurrency }, policyWith('http://127.0.0.1:1'), { firecrawlFetcher: s.firecrawlFetcher });
+    assert.equal(all.stats.pages_fetched, 20); assert.equal(all.stats.stopped, null, 'every page was fetched');
+  }
+});
