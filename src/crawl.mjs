@@ -2,7 +2,7 @@
 // `journal`; each finished page is then written to it, and a restarted job replays it and continues (docs/JOBS.md).
 import { CheerioCrawler, Configuration, MemoryStorageBackend, ProxyConfiguration, log, LogLevel } from '@crawlee/cheerio';
 import { ImpitHttpClient } from '@crawlee/impit-client';
-import { Request as QueuedRequest } from '@crawlee/core';
+import { Request as QueuedRequest, KeyValueStore } from '@crawlee/core';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { checkUrl, UrlRefused } from './ssrf.mjs';
@@ -92,10 +92,28 @@ async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch) {
 
 const globToRe = g => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/?#]*').replace(/\u0000/g, '.*') + '$');
 
+// impit keeps a listener on the abort signal of every request whose body is read as a stream, and Node keeps such a signal,
+// with the whole crawl behind it, for as long as it has a listener. Requests here get a signal of their own, also
+// for their time limit; release() cuts the links to Crawlee's signals and the timers when the crawl is over,
+// and ends what is still downloading: a robots.txt, for example, can outlast the page that asked for it.
+export function releasableClient(client = new ImpitHttpClient()) {
+  const links = new Set();
+  return {
+    sendRequest(request, { signal, timeoutMillis, ...options } = {}) {
+      signal?.throwIfAborted();
+      const own = new AbortController(); const abort = () => own.abort(signal.reason);
+      const timer = timeoutMillis && setTimeout(() => own.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), timeoutMillis).unref();
+      signal?.addEventListener('abort', abort, { once: true });
+      links.add(() => { clearTimeout(timer); signal?.removeEventListener('abort', abort); own.abort(); });
+      return client.sendRequest(request, { ...options, signal: own.signal });
+    },
+    release() { for (const cut of links) cut(); links.clear(); },
+  };
+}
+
 // Crawlee 4 follows up to ten redirects by default. Follow GETs one hop at a time
 // so the server's three-hop limit applies before a fourth target is contacted.
-function crawlHttpClient(policy) {
-  const client = new ImpitHttpClient();
+function crawlHttpClient(policy, client) {
   return {
     async sendRequest(request, options) {
       if (request.redirect !== 'follow' || request.method !== 'GET') return client.sendRequest(request, options);
@@ -364,7 +382,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   }
 
   // render=browser: the same queue, limits, robots.txt and extraction, fetched by Chromium as the chosen device.
-  let userAgent = null; let guardProxy = null;
+  let userAgent = null; let guardProxy = null; const httpClient = releasableClient();
   const browserCrawler = async () => {
     guardProxy = new GuardProxy(policy);
     const kit = await loadBrowserKit(policy.browser, req.device, await guardProxy.start());
@@ -373,6 +391,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     return new kit.PlaywrightCrawler({
       ...kit.crawlerOptions,
       ...storage,
+      httpClient,   // for robots.txt; pages are fetched by Chromium
       maxRequestsPerCrawl: Math.max(1, pagesLeft),
       maxConcurrency: Math.min(req.concurrency, policy.browser.maxConcurrency),
       maxRequestRetries: 1,
@@ -431,7 +450,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     maxRequestRetries: 1,
     requestHandlerTimeoutSecs: 30,
     navigationTimeoutSecs: 20,
-    httpClient: crawlHttpClient(policy),
+    httpClient: crawlHttpClient(policy, httpClient),
     respectRobotsTxtFile: policy.respectRobots,
     ...(policy.proxyUrl ? { proxyConfiguration: new ProxyConfiguration({ proxyUrls: [policy.proxyUrl] }) } : {}),
     onSkippedRequest,
@@ -570,6 +589,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     clearTimeout(timer);
     await crawler.destroy();
     await queue.drop().catch(() => {});
+    // Crawlee also keeps this crawl's key-value store in a global cache until it is dropped.
+    await KeyValueStore.open(null, storage).then(kv => kv.drop()).catch(() => {});
+    httpClient.release();
     if (guardProxy) {
       await crawler.browserPool.destroy();
       bStats.blocked_connections = guardProxy.blocked.length;
