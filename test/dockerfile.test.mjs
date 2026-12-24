@@ -12,9 +12,10 @@ const skip = existsSync(file) ? false : 'no Dockerfile here (inside the image bu
 const testSteps = () => readFileSync(file, 'utf8').replace(/\\\n/g, ' ').split('\n')
   .filter(line => /^RUN .*\bnode --test\b/.test(line)).map(line => line.slice(4));
 
-function exitCode(step, nodeExit, arch) {
+const X86 = 'linux/amd64'; const ARM = 'linux/arm64';
+function exitCode(step, nodeExit, env) {
   const stubs = `node() { return ${nodeExit}; }; cd() { :; }; cp() { :; }; rm() { :; }; `;
-  const r = spawnSync('/bin/sh', ['-c', stubs + step], { env: { PATH: '/nonexistent', ...(arch === undefined ? {} : { TARGETARCH: arch }) }, encoding: 'utf8' });
+  const r = spawnSync('/bin/sh', ['-c', stubs + step], { env: { PATH: '/nonexistent', TESTS: 'native', ...env }, encoding: 'utf8' });
   assert.equal(r.stderr, ''); // any other command is not found and shows up here
   return r.status;
 }
@@ -22,12 +23,16 @@ function exitCode(step, nodeExit, arch) {
 test('image build: a failing test fails its RUN step', { skip }, () => {
   const steps = testSteps();
   assert.equal(steps.length, 2, 'the full suite in the build stage and the browser tests in the browser stage');
-  for (const step of steps) for (const arch of [undefined, 'amd64']) {
-    assert.equal(exitCode(step, 1, arch), 1, `failing test, TARGETARCH=${arch}: ${step}`);
-    assert.equal(exitCode(step, 0, arch), 0, `passing test, TARGETARCH=${arch}: ${step}`);
+  const tested = [{}, { BUILDPLATFORM: X86, TARGETPLATFORM: X86 }, { BUILDPLATFORM: ARM, TARGETPLATFORM: ARM }, { BUILDPLATFORM: X86, TARGETPLATFORM: ARM, TESTS: 'all' }];
+  for (const step of steps) for (const env of tested) {
+    assert.equal(exitCode(step, 1, env), 1, `failing test, ${JSON.stringify(env)}: ${step}`);
+    assert.equal(exitCode(step, 0, env), 0, `passing test, ${JSON.stringify(env)}: ${step}`);
   }
 });
 
-test('image build: the browser tests do not run on arm64, and that step still succeeds', { skip }, () => {
-  assert.equal(exitCode(testSteps()[1], 1, 'arm64'), 0);
+test('image build: under emulation the tests do not run, and the release needs them to pass on a real arm64 machine', { skip }, () => {
+  for (const step of testSteps()) assert.equal(exitCode(step, 1, { BUILDPLATFORM: X86, TARGETPLATFORM: ARM }), 0);
+  const release = readFileSync(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8');
+  assert.match(release, /\n  arm64:\n    runs-on: ubuntu-24\.04-arm\n[\s\S]*docker build --build-arg TESTS=all --target browser/);
+  assert.match(release, /\n  image:\n    needs: arm64\n/);
 });

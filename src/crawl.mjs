@@ -492,6 +492,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
 
   // Open the queue inside the crawler's isolated storage and event configuration.
   const queue = await crawler.getRequestManager();
+  // Crawlee sleeps a second between batches of links, to spare a remote queue. Near the page limit a batch can be a single
+  // link, so a page whose menu is already queued took a second or more. This queue is in memory and needs no pause.
+  const addBatched = queue.addRequestsBatched.bind(queue);
+  queue.addRequestsBatched = (requests, options) => addBatched(requests, { ...options, waitBetweenBatchesMillis: 0 });
   // Crawlee stops at its page limit by counting finished pages, so with more links queued than pages left (a resumed job,
   // links from a page recovered through Firecrawl) the pages in flight took the crawl over max_pages. Here a page takes a
   // place when it is fetched from the queue. Pages without a place wait in `waiting`; a retry keeps the place it has.

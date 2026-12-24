@@ -66,6 +66,13 @@ jobs:
         uses: docker/build-push-action@v7
         with: { context: ., target: browser, push: false, tags: "crawlee-server:ci-browser", cache-from: "type=gha,scope=browser", cache-to: "type=gha,mode=max,scope=browser" }
 
+  # The same images on arm64, so a problem there shows up before a release.
+  docker-arm64:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build --build-arg TESTS=all --target browser .
+
   secrets:
     runs-on: ubuntu-latest
     permissions:
