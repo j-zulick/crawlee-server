@@ -169,7 +169,7 @@ export async function checkStarts(startUrls, policy) {
 const keyOf = url => new QueuedRequest({ url }).uniqueKey;
 
 // Journal lines (docs/JOBS.md): one { seeds, cut, fx, t } once discovery is done, then one { key, fx, links, cut, t, r } per
-// finished page. `cut` holds the keys of links left out for the page limit. Drops what cannot be replayed: the first
+// finished page. `cut` holds the keys of links left out for the page limit, `room` their addresses and depths. Drops what cannot be replayed: the first
 // damaged line and all after it, because a line leaves out links that an earlier line holds; and a page recorded as a
 // duplicate of a listing whose own page never finished. Dropped pages are fetched again.
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -183,8 +183,9 @@ const FX = {
 };
 const replayable = l => Array.isArray(l?.fx) && l.fx.every(e => Array.isArray(e) && Object.hasOwn(FX, e[0]) && FX[e[0]](...e.slice(1)));
 const listingsIn = fx => fx.filter(e => e[0] === 'record' && e[2]).map(e => e[2]);
-const cutOk = l => l.cut === undefined || (Array.isArray(l.cut) && l.cut.every(k => typeof k === 'string'));
-const pageOk = l => typeof l?.key === 'string' && URL.canParse(l.key) && replayable(l) && Array.isArray(l.links) && l.links.every(x => Array.isArray(x) && URL.canParse(x[0]) && Number.isInteger(x[1])) && cutOk(l);
+const linksOk = links => Array.isArray(links) && links.every(x => Array.isArray(x) && URL.canParse(x[0]) && Number.isInteger(x[1]));
+const cutOk = l => (l.cut === undefined || (Array.isArray(l.cut) && l.cut.every(k => typeof k === 'string'))) && (l.room === undefined || linksOk(l.room));
+const pageOk = l => typeof l?.key === 'string' && URL.canParse(l.key) && replayable(l) && linksOk(l.links) && cutOk(l);
 export function usableLines([seeds, ...rest]) {
   if (!(Array.isArray(seeds?.seeds) && seeds.seeds.every(u => URL.canParse(u)) && cutOk(seeds) && replayable(seeds))) return [];
   const bad = rest.findIndex(l => !pageOk(l)); const pages = bad < 0 ? rest : rest.slice(0, bad);
@@ -236,7 +237,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // Pages the page limit left out: `cut` holds every link or seed skipped for it, `reached` every page that was tried. A menu
   // repeats links to pages that are being fetched or done, and Crawlee skips those for the limit too.
   const cut = new Set(past.flatMap(l => l.cut ?? [])); const savedCut = new Set(cut);
-  const cutUrls = new Map(); const givenRoom = new Set();   // see giveRoom below
+  // The address and depth of those links, for giveRoom below. A journal by 2.5.5 or older does not hold them.
+  const spare = new Map(past.flatMap(l => l.room ?? []).map(l => [keyOf(l[0]), l])); const givenRoom = new Set();
+  const roomFor = keys => { const room = keys.filter(k => spare.has(k)).map(k => [spare.get(k)[0], depths.get(k) ?? spare.get(k)[1]]); return room.length ? { room } : {}; };
   const reached = new Set(past.slice(1).map(l => l.key));
   // Enough left-out links to outnumber the pages a job can still try; more would only make the journal large.
   const named = new Set(cut); const maxNamed = req.max_pages + 1000;
@@ -291,7 +294,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     for (const k of listingsIn(store.fx)) savedListings.add(k);
     // The line of a duplicate can be dropped as long as its listing has no line, so what it holds is then saved again.
     if (store.fx.every(e => e[0] !== 'duplicate' || savedListings.has(e[1]))) { for (const [u, d] of links) savedLinks.set(keyOf(u), d); for (const k of left) savedCut.add(k); }
-    await save({ key, links, ...(left.length ? { cut: left } : {}) }, store);
+    await save({ key, links, ...(left.length ? { cut: left, ...roomFor(left) } : {}) }, store);
     inFlight.delete(key);
   };
   // Replay: a duplicate can be saved before the listing it repeats, so duplicates go last. Replayed on copies, because a
@@ -372,7 +375,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       else note('refused', { url: request.url, reason: 'skipped_' + reason });
     };
     const store = current.getStore()?.page;
-    if (reason === 'limit') { const k = request.uniqueKey ?? keyOf(request.url); cut.add(k); cutUrls.set(k, request.url); store?.cut.add(k); }
+    if (reason === 'limit') { const k = request.uniqueKey ?? keyOf(request.url); cut.add(k); spare.set(k, [request.url, depths.get(k) ?? 0]); store?.cut.add(k); }
     if (store) {
       const link = store.links.get(keyOf(request.url));
       if (link && reason === 'limit') link.times--; else if (link) { link.times = 0; link.nearer = false; }
@@ -385,16 +388,20 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     // Crawlee does not count a queued page that robots.txt disallows or that redirects to another host, so its place goes to
     // a held page. Links can also have been left out while it took up room, so one of those is queued instead.
     const next = ['robotsTxt', 'redirect'].includes(reason) && places.delete(key) ? giveRoom() : null;
-    if (next) savedLinks.set(...next);
-    await save({ key, skipped: true, links: next ? [[cutUrls.get(next[0]) ?? next[0], next[1]]] : [] }, own);
-    if (next) await queue.addRequests([linkTo(cutUrls.get(next[0]) ?? next[0])]);
+    if (next) { depths.set(keyOf(next[0]), next[1]); savedLinks.set(keyOf(next[0]), next[1]); }
+    await save({ key, skipped: true, links: next ? [next] : [] }, own);
+    if (next) await queue.addRequests([linkTo(next[0])]);
     inFlight.delete(key);
   };
-  // The link nearest to a start URL that the page limit left out and that was not queued since: [key, depth], or null.
+  // The link nearest to a start URL that the page limit left out and that was not queued since: [url, depth], or null.
   const giveRoom = () => {
-    let best = null;
-    for (const k of cut) if (!reached.has(k) && !held.has(k) && !givenRoom.has(k) && !(best && best[1] <= (depths.get(k) ?? 0))) best = [k, depths.get(k) ?? 0];
-    if (best) givenRoom.add(best[0]);
+    let best = null; let bestKey;
+    for (const [k, [url, first]] of spare) {
+      if (reached.has(k) || held.has(k) || givenRoom.has(k)) continue;
+      const depth = depths.get(k) ?? first;
+      if (!best || depth < best[1]) { best = [url, depth]; bestKey = k; }
+    }
+    if (best) givenRoom.add(bestKey);
     return best;
   };
   // Crawlee counts pages per run, so a resumed job gets what is left. Pages skipped by robots.txt never counted.
@@ -402,10 +409,12 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   let seeds = req.start_urls;
   const keep = u => wanted(u) && isDetail(u);
   let mapFellBackToStarts = false;
+  let unread = false;   // a sitemap lists more pages than were read from it
   const discover = async () => {
     if (req.mode === 'sitemap') {
       const fromMap = [];
-      for (const s of req.start_urls) fromMap.push(...await sitemapUrls(s, policy, req.max_pages + 1, keep, fetcher).catch(e => { note('failure', { url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' }); return []; }));
+      const most = req.max_pages + 1;
+      for (const s of req.start_urls) fromMap.push(...await sitemapUrls(s, policy, most + 1, keep, fetcher).then(urls => { if (urls.length > most) unread = true; return urls.slice(0, most); }).catch(e => { note('failure', { url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' }); return []; }));
       seeds = fromMap;
       if (!seeds.length) seeds = req.start_urls;
     } else if (req.mode === 'map') {
@@ -422,14 +431,14 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       }
     }
   };
-  if (resumed) { seeds = past[0].seeds; mapFellBackToStarts = !!past[0].starts; }
+  if (resumed) { seeds = past[0].seeds; mapFellBackToStarts = !!past[0].starts; unread = !!past[0].unread; }
   else {
     const found = newPage();
     await current.run({ page: found }, discover);
     const unique = new Set(); seeds = seeds.filter(u => { const k = keyOf(u); return !unique.has(k) && unique.add(k); });
-    const over = seeds.splice(req.max_pages); const left = over.map(keyOf); over.forEach((u, i) => cutUrls.set(left[i], u));
+    const over = seeds.splice(req.max_pages); const left = over.map(keyOf); over.forEach((u, i) => spare.set(left[i], [u, 0]));
     for (const k of left) cut.add(k);
-    await save({ seeds, cut: left, starts: mapFellBackToStarts }, found);
+    await save({ seeds, cut: left, ...roomFor(left), ...(unread ? { unread } : {}), starts: mapFellBackToStarts }, found);
   }
 
   // perPage() ends a page at this limit, so Crawlee's own is only a backstop. A Firecrawl render gets its time on top.
@@ -637,7 +646,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     }
     // A page the limit left out: still in the queue, waiting for a place, or never queued. Error pages take a place too, so
     // stats.pages_fetched can be below max_pages here.
-    if (!stoppedReason && ((oldJournal && (run.pages >= req.max_pages || skippedCounts.limit)) || lateShortcut || held.size || await fetchNext() || [...cut].some(k => !reached.has(k)))) stoppedReason = 'max_pages';
+    if (!stoppedReason && ((oldJournal && (run.pages >= req.max_pages || skippedCounts.limit)) || unread || lateShortcut || held.size || await fetchNext() || [...cut].some(k => !reached.has(k)))) stoppedReason = 'max_pages';
   } finally {
     clearTimeout(timer);
     await crawler.destroy();
