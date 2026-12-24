@@ -8,7 +8,7 @@ import { load } from 'cheerio';
 import { CheerioCrawler } from '@crawlee/cheerio';
 import { KeyValueStore } from '@crawlee/core';
 import { startFixture, makeVin } from './fixture-site.mjs';
-import { runCrawl, crawlPolicy, releasableClient, validateRequest, BadRequest } from '../src/crawl.mjs';
+import { runCrawl, crawlPolicy, releasableClient, LimitedClient, validateRequest, BadRequest } from '../src/crawl.mjs';
 import { createServer } from '../src/server.mjs';
 import { checkUrl, isPrivateIp, UrlRefused } from '../src/ssrf.mjs';
 import { parsePrice, parseMileage, vinChecksumValid, extractVehicle, extractGeneric } from '../src/extract.mjs';
@@ -343,5 +343,15 @@ test('a download that outlasts its crawl is ended with it; time limits and cance
     const response = await start(client, options); const body = assert.rejects(response.text(), why); act(client);
     await ended; await body; client.release();
   }
-  assert.throws(() => start(releasableClient(), { signal: cancel.signal }), /stop/);
+  await assert.rejects(start(releasableClient(), { signal: cancel.signal }), /stop/);
+  const over = releasableClient(); over.release(); await assert.rejects(start(over, {}), /crawl is over/);
+});
+
+test('a site that never answers does not hold the connection after the time limit', async t => {
+  const server = http.createServer(() => {}).listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => { server.closeAllConnections(); server.close(); });
+  const closed = new Promise(resolve => server.on('connection', socket => socket.on('close', resolve)));
+  const client = releasableClient(new LimitedClient(1000)); const t0 = Date.now();
+  await assert.rejects(client.sendRequest(new Request(`http://127.0.0.1:${server.address().port}/`), { timeoutMillis: 200 }), { name: 'TimeoutError' });
+  assert.ok(Date.now() - t0 < 900, 'the request ends at its own limit');
+  assert.equal(await Promise.race([closed.then(() => 'closed'), delay(10_000, 'open')]), 'closed');
 });

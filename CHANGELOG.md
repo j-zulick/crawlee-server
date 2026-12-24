@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.5.6 — Dec 2026
+
+- Fix: a site that never answers and keeps the connection open no longer holds its crawl in memory. The connection is closed
+  after 35 seconds at the latest.
+- Fix: no robots.txt is requested any more after a crawl has returned. A page that ran out of time could go on with the
+  robots.txt of other hosts it links to, 30 seconds for each.
+- Fix: when a queued page is refused by robots.txt or redirects to another host, a link that the page limit had left out is
+  tried in its place. Before, such a crawl could stop below `max_pages`. This does not apply to `render: "browser"`, where a
+  page that redirects to another host counts.
+- Fix: a page whose Firecrawl render took longer than the time for a page was counted twice in `stats.pages_fetched`. A page
+  now gets the Firecrawl time limit on top of its own 30 seconds, and what a try adds after its time is up is dropped.
+
 ## 2.5.5 — Dec 2026
 
 - Fix: memory of a finished crawl is freed. Before, every crawl stayed in memory until the server restarted (more than half

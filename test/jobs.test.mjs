@@ -569,7 +569,7 @@ async function graphSite(t, links, slow = {}, { refuse = [], broken = [], away =
     const p = req.url; hits[p] = (hits[p] || 0) + 1;
     if (p === '/robots.txt') return res.end(refuse.length ? `User-agent: *\n${refuse.map(r => `Disallow: ${r}$`).join('\n')}\n` : '');
     setTimeout(() => {
-      if (away.includes(p)) { res.writeHead(302, { location: `http://localhost:${web.address().port}/away` }); return res.end(); }
+      if (away.includes(p) && req.headers.host.startsWith('127.')) { res.writeHead(302, { location: `http://localhost:${web.address().port}/away` }); return res.end(); }
       if (broken.includes(p) && !req.headers['x-render']) { res.writeHead(500); return res.end('no'); }
       res.writeHead(200, { 'content-type': 'text/html' });
       res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>${(links[p] ?? []).map(l => `<a href="${l}">p</a>`).join('')}`);
@@ -609,4 +609,25 @@ test('a page waits only for pages two levels up, and never holds up the crawl', 
     const got = await runCrawl({ start_urls: start.map(p => odd.base + p), mode: 'crawl', max_depth: 3, max_pages, concurrency: 2, render: 'never' }, { ...localPolicy(), maxSeconds: 20 });
     assert.deepEqual(pathsOf(got), ['/', '/a', '/b', '/c'], JSON.stringify([start, max_pages, got.stats])); assert.notEqual(got.stats.stopped, 'time_budget');
   }
+});
+
+test('a queued page that turns out to be refused or to redirect to another host gives its room to a link that was left out', async t => {
+  const s = await graphSite(t, { '/': ['/away', '/no', '/a', '/b', '/c'], '/a': ['/d'] }, {}, { away: ['/away'], refuse: ['/no'] });
+  for (const [max_pages, want, stopped] of [[3, 3, 'max_pages'], [4, 4, 'max_pages'], [5, 5, null]]) {
+    const body = { start_urls: [s.base + '/'], mode: 'crawl', max_depth: 2, max_pages, concurrency: 1 };
+    const check = (out, when) => assert.deepEqual([out.records.length, new Set(pathsOf(out)).size, out.stats.stopped], [want, want, stopped], `max_pages=${max_pages} ${when}: ${pathsOf(out)}`);
+    check(await runCrawl(body, localPolicy()), 'plain');
+    const whole = memoryJournal([]); check(await runCrawl(body, localPolicy(), { journal: whole }), 'journal');
+    for (let n = 1; n <= whole.saved.length; n++) check(await runCrawl(body, localPolicy(), { journal: memoryJournal(whole.saved.slice(0, n)) }), `cut after ${n} lines`);
+  }
+});
+
+test('a render that ends after its page ran out of time is not counted a second time', async t => {
+  const s = await graphSite(t, { '/': ['/a', '/b'] }); let slow = 0;
+  const firecrawlFetcher = async (u, init) => { if (JSON.parse(init.body).url.endsWith('/a') && !slow++) await new Promise(r => setTimeout(r, 7000)); return s.firecrawlFetcher(u, init); };
+  const policy = { ...localPolicy({ FIRECRAWL_URL: 'http://127.0.0.1:1', FIRECRAWL_API_KEY: 'fc-test-key', FIRECRAWL_TIMEOUT_MS: '5000' }), handlerSecs: 1 };
+  // /b keeps the crawl going until the late render of /a has ended.
+  const slowB = async (u, init) => { if (JSON.parse(init.body).url.endsWith('/b')) await new Promise(r => setTimeout(r, 5500)); return firecrawlFetcher(u, init); };
+  const out = await runCrawl({ start_urls: [s.base + '/'], mode: 'crawl', max_depth: 1, concurrency: 1, render: 'always' }, policy, { firecrawlFetcher: slowB, journal: memoryJournal([]) });
+  assert.equal(slow, 2, 'the page was tried again'); assert.equal(out.stats.pages_fetched, 3); assert.deepEqual(pathsOf(out), ['/', '/a', '/b']);
 });
