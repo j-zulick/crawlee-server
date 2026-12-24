@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Security: a page with more than 10,000 levels of nested elements, more than 10,000 elements outside any other, or more than
-  100,000 tags left open is given up at once (`page_too_complex` under `failures`, or under Firecrawl's failures). A hostile
-  page of a megabyte could hold the whole server, `/healthz` included, for a minute.
+- Security: a hostile page of a megabyte could hold the whole server, `/healthz` included, for a minute or longer. A page
+  with 3,000 or more levels of nested elements is now given up (`page_too_complex` under `failures`, or under Firecrawl's
+  failures); such a page gave no record before either. Pages with very many links or top-level elements are read faster.
 - Fix: a running job's `progress.pages_done` no longer counts a page twice when it gave its room to another link late.
 
 ## 2.5.8 — Dec 2026

@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { checkUrl, UrlRefused } from './ssrf.mjs';
 import { load } from 'cheerio';
+import { Parser } from 'htmlparser2';
 import { extractVehicle, extractGeneric, looksLikeListing } from './extract.mjs';
 import { capturePolicy, storeFor, captureResponse } from './capture.mjs';
 import { Firecrawl, firecrawlPolicy, looksClientRendered } from './firecrawl.mjs';
@@ -125,35 +126,6 @@ const globToRe = g => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').re
 // limit off when it passes a signal. A site that never answers then held the connection, and the crawl behind it, for as long
 // as it liked. Here impit keeps a limit of its own, longer than any limit used for a request, and the signal is handled here.
 const NATIVE_LIMIT_MS = 35_000;
-// Reading a page takes time with the square of its nesting, and with the square of its elements outside any other (htmlparser2,
-// domutils; SECURITY.md). A megabyte of nested or bare tags held the whole server for a minute, so such a page is given up:
-// here while it is downloaded, by counting tags not closed so far, and in tooComplex() once it is parsed.
-const MAX_OPEN_TAGS = 100_000; const MAX_NESTING = 10_000;
-const VOID = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
-const countOpenTags = () => {
-  let open = 0; let name = null;   // the start of a tag's name, also when a chunk ends in it
-  const end = () => { if (name && !VOID.has(name)) open++; name = null; };
-  return new TransformStream({ transform(chunk, controller) {
-    for (const byte of chunk) {
-      if (byte === 0) continue;   // UTF-16
-      if (byte === 0x3c) { end(); name = ''; } else if (name !== null) {
-        const letter = byte | 0x20;
-        if (byte === 0x2f && !name) { open--; name = null; } else if (letter >= 0x61 && letter <= 0x7a && name.length < 8) name += String.fromCharCode(letter); else end();
-      }
-    }
-    if (open > MAX_OPEN_TAGS) throw new Error('page_too_complex');
-    controller.enqueue(chunk);
-  } });
-};
-const tooComplex = $ => {
-  const root = $.root()[0]; if (root.children.length > MAX_NESTING) return true;
-  const open = [[root, 0]];
-  while (open.length) {
-    const [node, depth] = open.pop(); if (depth > MAX_NESTING) return true;
-    for (const child of node.children) if (child.children) open.push([child, depth + 1]);
-  }
-  return false;
-};
 export class LimitedClient extends ImpitHttpClient {
   constructor(limitMs = NATIVE_LIMIT_MS) { super({ timeout: limitMs }); }
   async fetch(request, { signal, ...options } = {}) {
@@ -164,7 +136,7 @@ export class LimitedClient extends ImpitHttpClient {
     const aborted = new Promise((_, reject) => { onAbort = () => reject(signal.reason); signal.addEventListener('abort', onAbort, { once: true }); });
     try {
       const response = await Promise.race([answer, aborted]);
-      return new ResponseWithUrl(response.body?.pipeThrough(countOpenTags(), { signal }) ?? null, response);
+      return new ResponseWithUrl(response.body?.pipeThrough(new TransformStream(), { signal }) ?? null, response);
     } catch (e) {
       answer.then(late => late.body?.cancel()).catch(() => {});
       throw e;
@@ -224,6 +196,33 @@ export async function checkStarts(startUrls, policy) {
 }
 
 const keyOf = url => new QueuedRequest({ url }).uniqueKey;
+
+// Reading a page takes time with the square of its nesting and of its elements outside any other (htmlparser2, domutils; see
+// SECURITY.md), so a hostile page of a megabyte could hold the whole server for a minute. The parser gives up a page that is
+// nested too deeply. Elements outside any other are put into one, as browsers do.
+const MAX_NESTING = 3000; const { emitOpenTag } = Parser.prototype;
+Parser.prototype.emitOpenTag = function (name) {
+  if (this.stack.length >= MAX_NESTING) throw new Error('page_too_complex');
+  emitOpenTag.call(this, name);
+};
+// For HTML from Firecrawl or Chromium, which another parser reads.
+const loadPage = html => {
+  const $ = load(html); const open = [[$.root()[0], 0]];
+  while (open.length) {
+    const [node, depth] = open.pop(); if (depth > MAX_NESTING) return null;
+    for (const child of node.children) if (child.children) open.push([child, depth + 1]);
+  }
+  return $;
+};
+const prepare = $ => {
+  // cheerio's own map() copies all results for each element; enqueueLinks() uses it for the links of a page.
+  $.prototype.map = function (fn) { const out = []; this.each((i, el) => { const v = fn.call(el, i, el); if (v != null) for (const x of [v].flat()) out.push(x); }); return this._make(out); };
+  const root = $.root()[0]; if (root.children.length <= 1000) return;
+  const html = root.children.find(n => n.name === 'html') ?? $('<html></html>')[0];
+  for (const node of root.children) if (node !== html && node.type !== 'directive') { node.parent = html; html.children.push(node); }
+  root.children = [...root.children.filter(n => n.type === 'directive'), html]; html.parent = root;
+  for (const { children } of [root, html]) children.forEach((n, k) => { n.prev = children[k - 1] ?? null; n.next = children[k + 1] ?? null; });
+};
 
 // Journal lines (docs/JOBS.md): one { seeds, cut, fx, t } once discovery is done, then one { key, fx, links, cut, t, r } per
 // finished page. `cut` holds the keys of links left out for the page limit, `room` their addresses and depths (mode "crawl"
@@ -375,8 +374,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     let finalUrl = r.final_url || url;
     try { await checkUrl(finalUrl, policy); } catch (e) { note('refused', { url: finalUrl, reason: e instanceof UrlRefused ? e.reason : 'invalid_url' }); return null; }
     if (!onSite(finalUrl)) { note('refused', { url: finalUrl, reason: 'redirected_off_site' }); return null; }
-    const $ = load(r.html);
-    if (tooComplex($)) { note('render_failed', { url, outcome: 'page_too_complex' }); return null; }
+    const $ = loadPage(r.html);
+    if (!$) { note('render_failed', { url, outcome: 'page_too_complex' }); return null; }
     note('add', 'firecrawl', 'rendered', 1);
     // The rendered HTML that extraction uses is what gets captured (as UTF-8), marked as rendered.
     const source = req.capture ? { bytes: Buffer.from(r.html, 'utf8'), url: finalUrl, requested_url: url, fetched_at: new Date(), http_status: r.status_code, content_type: 'text/html; charset=utf-8', rendered: true } : null;
@@ -546,8 +545,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         if (status >= 400) { note('failure', { url: finalUrl, error: `http_${status}` }); return; }
         if (type && !/html|xml/i.test(type)) { note('failure', { url: finalUrl, error: 'non_html' }); return; }
         const html = await page.content();
-        const $ = load(html);
-        if (tooComplex($)) { note('failure', { url: finalUrl, error: 'page_too_complex' }); return; }
+        const $ = loadPage(html);
+        if (!$) { note('failure', { url: finalUrl, error: 'page_too_complex' }); return; }
         countPage(); note('add', 'browser', 'rendered', 1);
         // The rendered DOM that extraction uses is what gets captured (as UTF-8), with the device and user agent.
         const source = req.capture ? { bytes: Buffer.from(html, 'utf8'), url: finalUrl, requested_url: request.url, fetched_at: new Date(), http_status: status, content_type: 'text/html; charset=utf-8', rendered: true, device: req.device, user_agent: userAgent } : null;
@@ -599,7 +598,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         note('failure', { url: finalUrl, error: httpError ?? 'non_html' });
         return;
       }
-      if (tooComplex($)) { note('failure', { url: finalUrl, error: 'page_too_complex' }); return; }
+      prepare($);
       // Crawlee throws for 5xx, 401, 403 and 429, but hands over a 404 or 410 like any page. Its HTML is an error page, not
       // a record. Firecrawl can still get the real page where plain HTTP could not.
       const rendered = needsRender($, finalUrl) ? await render(finalUrl) : null;

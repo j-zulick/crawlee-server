@@ -445,19 +445,27 @@ test('reading a hostile sitemap takes time in proportion to its length', async (
   } finally { srv.close(); }
 });
 
-test('a page too deep or too wide to be read in reasonable time is given up, and the crawl goes on', async t => {
-  const link = '<a href="/x">x</a>'; const filler = '<p>Some words.</p>'.repeat(20);
-  const bodies = {
-    '/deep': '<div>'.repeat(20_000) + link, '/deeper': '<div>'.repeat(1_000_000), '/wide': link.repeat(30_000), '/utf16': Buffer.from('<DIV a=1>'.repeat(300_000), 'utf16le'),
-    '/deep-enough': `<html><body>${'<div>'.repeat(500)}${filler}</body></html>`, '/long': `<html><body><ul>${'<li><img src="i.png"><br><a href="/x">x</a></li>'.repeat(20_000)}</ul><p>a < b</p></body></html>`,
+test('a hostile page does not hold the server: nested too deeply it is given up, very wide it is read', async t => {
+  const links = Array.from({ length: 30_000 }, (_, i) => `<a href="/x${i}">x</a>`).join(''); const p = '<p>Some words.</p>\n'; const n = 300_000;
+  const bad = {
+    '/deep': '<div>'.repeat(n), '/comment': `<!--${'</'.repeat(n)}-->${'<div>'.repeat(n)}`, '/attribute': '<div a="</">'.repeat(n), '/closers': '</x>'.repeat(n) + '<div>'.repeat(n),
+    '/xml': '<br>'.repeat(n), '/utf16': Buffer.from('<DIV a=1>'.repeat(n), 'utf16le'),
   };
-  const srv = http.createServer((req, res) => { if (req.url === '/robots.txt') { res.statusCode = 404; return res.end(); } res.setHeader('content-type', 'text/html' + (req.url === '/utf16' ? '; charset=utf-16le' : '')); res.end(bodies[req.url]); });
+  const good = {
+    '/bare': `<title>Bare</title>${p.repeat(5_100)}`, '/bare-links': links, '/after': `<html><body><h1>After</h1></body></html>${p.repeat(5_100)}`,
+    '/unclosed': `<html><body><table>${('<tr>' + '<td>1'.repeat(10)).repeat(10_000)}</table>`, '/svg': `<html><body><svg>${'<path d="M0"/>'.repeat(101_000)}</svg>${p}</body></html>`, '/script': `<html><body><script>"${'<p>'.repeat(101_000)}"</script>${p.repeat(20)}</body></html>`,
+    '/nested': `<html><body>${'<div>'.repeat(500)}${p.repeat(20)}</body></html>`, '/links': `<html><body>${links}</body></html>`,
+  };
+  const type = { '/xml': 'application/xml', '/utf16': 'text/html; charset=utf-16le' };
+  const srv = http.createServer((req, res) => { const body = { ...bad, ...good }[req.url]; if (!body) { res.statusCode = 404; return res.end(); } res.setHeader('content-type', type[req.url] ?? 'text/html'); res.end(body); });
   await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); }); const base = `http://127.0.0.1:${srv.address().port}`;
   let last = Date.now(); let block = 0; const beat = setInterval(() => { block = Math.max(block, Date.now() - last); last = Date.now(); }, 20); t.after(() => clearInterval(beat));
-  const out = await runCrawl({ start_urls: Object.keys(bodies).map(p => base + p), mode: 'page', concurrency: 1 }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }));
-  assert.deepEqual(out.records.map(r => r.url.slice(base.length)), ['/deep-enough', '/long']);
-  assert.deepEqual(out.failures.map(f => [f.url.slice(base.length), f.error]).sort(), ['/deep', '/deeper', '/utf16', '/wide'].map(p => [p, 'page_too_complex']));
+  const read = pages => runCrawl({ start_urls: Object.keys(pages).map(u => base + u), mode: 'page', concurrency: 1 }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }));
+  const given = await read(bad); assert.deepEqual([given.records, given.failures.map(f => [f.url.slice(base.length), f.error]).sort()], [[], Object.keys(bad).sort().map(u => [u, 'page_too_complex'])]);
+  const out = await read(good); assert.deepEqual([out.failures, out.records.map(r => r.url.slice(base.length)).sort()], [[], Object.keys(good).sort()]);
+  const crawled = await runCrawl({ start_urls: [base + '/links', base + '/bare-links'], mode: 'crawl', max_pages: 5 }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }));
+  assert.deepEqual([crawled.stats.pages_fetched, crawled.failures.length], [2, 3], 'their links are followed');
   assert.ok(block < 5_000, `the server was held for ${block} ms`);
-  const rendered = async p => runCrawl({ start_urls: [base + '/long'], mode: 'page', render: 'always' }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: base }), { firecrawlFetcher: async (_u, { body }) => Response.json({ success: true, data: { rawHtml: bodies[p], metadata: { url: JSON.parse(body).url, statusCode: 200 } } }) });
-  assert.deepEqual((await rendered('/deep')).firecrawl.failures.map(f => f.outcome), ['page_too_complex']);
+  const rendered = await runCrawl({ start_urls: [base + '/nested'], mode: 'page', render: 'always' }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: base }), { firecrawlFetcher: async (_u, { body }) => Response.json({ success: true, data: { rawHtml: bad['/deep'], metadata: { url: JSON.parse(body).url, statusCode: 200 } } }) });
+  assert.deepEqual(rendered.firecrawl.failures.map(f => f.outcome), ['page_too_complex']);
 });

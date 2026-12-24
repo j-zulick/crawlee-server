@@ -101,7 +101,8 @@ export class Firecrawl {
 // a "please enable JavaScript" notice, or an empty single-page-app root element.
 export function looksClientRendered($) {
   const body = $('body');
-  const text = body.clone().find('script,style,noscript,template').remove().end().text().replace(/\s+/g, ' ').trim();
+  const copy = $('<div></div>').append(body.clone()); copy.find('script,style,noscript,template').remove();   // find() is slow on a parent of very many elements
+  const text = copy.text().replace(/\s+/g, ' ').trim();
   if ($('script[type="application/ld+json"]').length && text.length >= 20) return false;
   // Data blocks (JSON-LD, JSON) are content, not code: a server-rendered page with JSON-LD is not client-rendered.
   const scripts = $('script').filter((_, el) => !/json/i.test($(el).attr('type') || '')).length;

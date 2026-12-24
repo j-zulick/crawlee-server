@@ -183,7 +183,7 @@ function selectorValue($, sel) {
 
 // Body text with a space between elements, so adjacent blocks don't fuse ("VIN: X…Blue").
 export function blockText($, root = 'body') {
-  const $c = $(root).first().clone();
+  const $c = $('<div></div>').append($(root).first().clone());   // find() is slow on a parent of very many elements
   $c.find('script,style,noscript,template').remove();
   $c.find('*').each((_, e) => { $c.find(e).append(' '); });
   return clean($c.text()) || '';
