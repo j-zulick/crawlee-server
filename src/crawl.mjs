@@ -87,7 +87,8 @@ async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch, maps, o
       const text = await res.text(); const xml = text.slice(0, 5_000_000);
       if (text.length === xml.length && /<([\w-]+:)?(urlset|sitemapindex|loc)\b/i.test(xml)) { maps.read.add(sm); unread.delete(sm); }   // else cut, packed or no sitemap
       const index = /<([\w-]+:)?sitemapindex\b/i.test(xml);   // every <loc> of an index is a sitemap, whatever its name
-      const locs = [...xml.matchAll(/<(?:[\w-]+:)?loc>\s*(?:<!\[CDATA\[\s*([^\]\s]+)\s*\]\]>|([^<\s]+))\s*<\//gi)].map(m => m[1] ?? m[2].replace(/&amp;/g, '&'));
+      // No part of the pattern can run past the next `<`, so its time grows with the length of the text only.
+      const locs = [...xml.matchAll(/<(?:[\w-]{1,30}:)?loc>([^<]*)(?:<!\[CDATA\[([^\]<]*)\]\]>\s*)?<\//gi)].map(m => (m[2] ?? m[1].replace(/&amp;/g, '&')).trim()).filter(l => l && !/\s/.test(l));
       for (const l of locs) {
         let lu; try { lu = new URL(l); } catch { continue; }
         if (index) lu.hash = '';
@@ -213,7 +214,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // A caller that waits for the answer gets one by `answerBy`. No page is started in the last GRACE_MS before it, and pages
   // still being read END_MS before it are given up and listed as not_finished. Finding the pages (sitemap, map) may take half
   // of the time. What is still to be cleaned up when the answer goes out is handed to after().
-  const stopAt = answerBy - GRACE_MS; const findBy = Date.now() + (stopAt - Date.now()) / 2;
+  const stopAt = answerBy - GRACE_MS; const findBy = Date.now() + Math.round((stopAt - Date.now()) / 2);   // AbortSignal.timeout() takes whole numbers only
   let ended = false; let givenUp = 0;
   // A resumed job passed this check when it started; every page is checked again before it is fetched.
   if (!resumed) await checkStarts(req.start_urls, policy);
@@ -359,10 +360,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       const key = rec.vin || finalUrl;
       if (byKey.has(key)) { note('duplicate', key, finalUrl); return; }
       const out = { ...rec, fetched_via: via, ...(via === 'browser' ? { device: req.device } : {}), duplicate_urls: [] }; note('record', out, key);
-      Object.assign(out, await capture(source, via, recovered));
+      const saved = await capture(source, via, recovered); if (!ended) Object.assign(out, saved);
     } else {
       const out = { ...extractGeneric($, finalUrl, { fields: req.selectors }), fetched_via: via, ...(via === 'browser' ? { device: req.device } : {}) }; note('record', out, null);
-      Object.assign(out, await capture(source, via, recovered));
+      const saved = await capture(source, via, recovered); if (!ended) Object.assign(out, saved);
     }
   };
   // render=auto: re-fetch through Firecrawl when the HTML looks JavaScript-built, or when a page that should be a
@@ -378,7 +379,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const configuration = new Configuration({ persistStorage: false, purgeOnStart: true, availableMemoryRatio: 0.5 });
   const storage = { configuration, storageBackend: new MemoryStorageBackend() };
   // See queue.fetchNextRequest below: pages that hold a place, pages not started yet, and pages being fetched.
-  const places = new Set(); const held = new Map(); const inFlight = new Set();
+  const places = new Set(); const held = new Map(); const inFlight = new Map();   // inFlight: key -> URL
   const onSkippedRequest = async ({ request, reason }) => {
     const count = () => {
       if (['filters', 'depth', 'limit', 'enqueueLimit'].includes(reason)) note('add', 'skipped', reason, 1);
@@ -593,14 +594,14 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const fetchNext = queue.fetchNextRequest.bind(queue);
   const startable = () => {
     let top = Infinity;
-    for (const keys of [held.keys(), inFlight]) for (const k of keys) top = Math.min(top, depths.get(k) ?? 0);
+    for (const keys of [held.keys(), inFlight.keys()]) for (const k of keys) top = Math.min(top, depths.get(k) ?? 0);
     for (const [key, request] of held) if (places.has(key) || (places.size < Math.max(1, pagesLeft) && (depths.get(key) ?? 0) <= top + 1)) return request;
     return null;
   };
   queue.fetchNextRequest = async options => {
     for (let r; (r = await fetchNext(options));) { inFlight.delete(r.uniqueKey); held.set(r.uniqueKey, r); }   // a retry comes back here
     const next = startable(); if (!next) return null;
-    const key = next.uniqueKey; held.delete(key); inFlight.add(key); places.add(key); reached.add(key);
+    const key = next.uniqueKey; held.delete(key); inFlight.set(key, next.url); places.add(key); reached.add(key);
     return next;
   };
   // Crawlee looks for work when a page finishes. Its queue does not count held pages as work.
@@ -649,8 +650,13 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     }
   };
   const giveUp = () => {
-    const unfinished = [...inFlight]; givenUp = unfinished.length;
-    for (const url of unfinished) apply.failure({ url, error: 'not_finished' });
+    // A page that has its result was read; only its capture can still be missing.
+    for (const [key, url] of inFlight) {
+      const page = open.get(key);
+      if (page?.fx.some(e => ['record', 'duplicate', 'failure', 'refused'].includes(e[0]))) { if (store && page.fx.some(e => e[0] === 'record') && !page.fx.some(e => e[0] === 'not_stored' || e[1] === 'capture')) apply.not_stored('not_finished', url); continue; }
+      if (page?.counted) run.pages--;
+      failures.unshift({ url, error: 'not_finished' }); givenUp++;   // first, because the report shows 50 at most
+    }
     ended = true; endPages(); httpClient.release();
     if (guardProxy) { bStats.blocked_connections = guardProxy.blocked.length; crawler.browserPool.destroy().catch(() => {}); }
   };
@@ -668,13 +674,15 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     if (!stoppedReason && ((oldJournal && (run.pages >= req.max_pages || skippedCounts.limit)) || held.size || await fetchNext() || [...cut].some(k => !reached.has(k)))) stoppedReason = 'max_pages';
   } finally {
     clearTimeout(timer); clearTimeout(endTimer);
-    if (!ended) await cleanUp();
-    else after(working.catch(() => {}).then(cleanUp));
+    // A clean-up that hangs must not hold the answer either.
+    const cleaning = (ended ? working.catch(() => {}) : Promise.resolve()).then(cleanUp); cleaning.catch(() => {}); after(cleaning);
+    if (!ended) await (Number.isFinite(answerBy) ? Promise.race([cleaning, new Promise(r => { endTimer = setTimeout(r, Math.max(0, answerBy - END_MS / 2 - Date.now())); })]) : cleaning);
+    clearTimeout(endTimer);
   }
 
   const capNote = [];
   if (cap.problem) capNote.push(`Page capture was requested but could not be written (${cap.problem}); records were returned without capture fields${cap.stored ? ' for the pages after the failure' : ''}.`);
-  const names = { too_large: `exceeded CRAWL_CAPTURE_MAX_BYTES (${policy.capture.maxBytes} bytes)`, total_cap: `would exceed CRAWL_CAPTURE_MAX_TOTAL_BYTES (${policy.capture.maxTotalBytes} bytes)` };
+  const names = { too_large: `exceeded CRAWL_CAPTURE_MAX_BYTES (${policy.capture.maxBytes} bytes)`, total_cap: `would exceed CRAWL_CAPTURE_MAX_TOTAL_BYTES (${policy.capture.maxTotalBytes} bytes)`, not_finished: 'were still being written when the answer was due' };
   for (const [reason, urls] of Object.entries(cap.notStored)) if (names[reason]) capNote.push(`${urls.length} page(s) ${names[reason]} and were not stored: ${urls.slice(0, 5).join(', ')}${urls.length > 5 ? ', …' : ''}.`);
   const missing = records.filter(r => r.missing_required?.length).length;
   // mode=map: a failed /v2/map is a discovery failure, not a page that failed to render.

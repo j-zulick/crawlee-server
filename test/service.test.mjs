@@ -13,6 +13,7 @@ import { KeyValueStore } from '@crawlee/core';
 import { startFixture, makeVin } from './fixture-site.mjs';
 import { runCrawl, crawlPolicy, releasableClient, LimitedClient, validateRequest, BadRequest } from '../src/crawl.mjs';
 import { createServer, memory } from '../src/server.mjs';
+import { storeFor } from '../src/capture.mjs';
 import { checkUrl, isPrivateIp, UrlRefused } from '../src/ssrf.mjs';
 import { parsePrice, parseMileage, vinChecksumValid, extractVehicle, extractGeneric } from '../src/extract.mjs';
 
@@ -440,6 +441,30 @@ test('finding the pages takes at most half of the time, and without a due time n
   ]);
   assert.deepEqual([out.failures.map(f => f.error), out.stats.pages_fetched], [['sitemap_unavailable'], 1]);
   assert.deepEqual([free.failures, free.stats.pages_fetched], [[], 1]);
+});
+
+test('finding pages works whatever the milliseconds left, and a hostile sitemap does not hold the crawl', async t => {
+  const site = await slowSite(t, { listed: ['/a'] }); const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: site.base });
+  const firecrawlFetcher = async () => Response.json({ success: true, links: [site.base + '/a'] });
+  for (const mode of ['sitemap', 'map']) for (let i = 0; i < 12; i++) {
+    const out = await runCrawl({ start_urls: [site.base + '/'], mode, render: 'never', max_pages: 3 }, policy, { answerBy: Date.now() + 20_000 + i, firecrawlFetcher });
+    assert.deepEqual([out.failures, out.records.map(r => r.url)], [[], [site.base + '/a']], mode);
+  }
+  for (const [name, text] of Object.entries({ cdata: '<loc><![CDATA[', closed: '<loc><![CDATA[a]]>', open: '<loc>', prefix: '<a:loc>' + ' '.repeat(50), spaces: '<loc>' + ' '.repeat(4_000_000) + '<x>', word: '<' + 'a'.repeat(4_000_000), inner: '<loc><![CDATA[a]]>' + ' '.repeat(4_000_000) + '<x>' })) {
+    const from = Date.now();
+    await runCrawl({ start_urls: [site.base + '/'], mode: 'sitemap', max_pages: 3 }, policy, { fetcher: async () => new Response('<urlset>' + text.repeat(Math.ceil(4_000_000 / text.length))) });
+    assert.ok(Date.now() - from < 5_000, `${name}: ${Date.now() - from} ms`);
+  }
+});
+
+test('a page whose record is ready when the answer is due counts as read, although its capture is not written yet', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cap-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const site = await slowSite(t); const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', CRAWL_CAPTURE_DIR: dir });
+  const store = storeFor(policy.capture); const write = t.mock.method(store, 'write', async () => { await delay(13_000); return { ok: true, meta: { capture_id: 'late' } }; });
+  let tail; const out = await runCrawl({ start_urls: [site.base + '/a'], mode: 'page', capture: true }, policy, { answerBy: Date.now() + 17_000, after: p => { tail = p; } });
+  assert.equal(write.mock.callCount(), 1); assert.deepEqual([out.failures, out.records.length, out.stats.pages_fetched, out.capture.not_stored], [[], 1, 1, 1]);
+  assert.ok(out.limitations.some(l => /1 page\(s\) were still being written when the answer was due/.test(l)));
+  const before = structuredClone(out); await tail; await delay(1_500); assert.deepEqual(out, before);
 });
 
 test('/v1/crawl: a request that waited too long is told busy, one that got its turn answers in time, a stuck crawl ends the wait', async t => {
