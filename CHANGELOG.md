@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.5.5 — Dec 2026
+
+- Fix: memory of a finished crawl is freed. Before, every crawl stayed in memory until the server restarted (more than half
+  a megabyte for a crawl of six small pages), so a server that ran for a long time could run out of memory.
+- Note on 2.5.4: when a page is so slow that the time budget runs out, pages two or more levels below it that waited for it
+  are not fetched. `stats.stopped` is `time_budget` then.
+
 ## 2.5.4 — Dec 2026
 
 - Fix: `mode: "crawl"` no longer misses pages near `max_depth`. A page that was first found by a longer path, for example

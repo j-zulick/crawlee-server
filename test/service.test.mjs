@@ -1,9 +1,12 @@
 import test from 'node:test';
 import http from 'node:http';
+import { queryObjects } from 'node:v8';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { load } from 'cheerio';
+import { CheerioCrawler } from '@crawlee/cheerio';
+import { KeyValueStore } from '@crawlee/core';
 import { startFixture, makeVin } from './fixture-site.mjs';
 import { runCrawl, crawlPolicy, validateRequest, BadRequest } from '../src/crawl.mjs';
 import { createServer } from '../src/server.mjs';
@@ -318,4 +321,13 @@ test('a site with exactly max_pages pages is crawled without a pause for every p
   const timed = async max_pages => { const t0 = Date.now(); const out = await runCrawl({ start_urls: [start], max_pages, max_depth: 3, concurrency: 1 }, local); assert.equal(out.stats.pages_fetched, 15); return Date.now() - t0; };
   const roomy = await timed(100); const exact = await timed(15);
   assert.ok(exact < roomy * 2 + 3000, `${exact} ms at the limit, ${roomy} ms without one`);
+});
+
+test('a finished crawl does not stay in memory', async t => {
+  const { server, base } = await startFixture(); t.after(() => server.close());
+  const count = () => queryObjects(CheerioCrawler, { format: 'count' }) + queryObjects(KeyValueStore, { format: 'count' });   // collects garbage first
+  for (let i = 0; i < 4; i++) await runCrawl({ start_urls: [base + '/inventory'], max_pages: 3, max_depth: 1 }, policy);
+  // Timers can hold a crawl that just ended a little longer, and Crawlee keeps one object of the last crawl.
+  let left; for (let i = 0; i < 60 && (left = count()) > 1; i++) await delay(1000);
+  assert.ok(left <= 1, `${left} objects of finished crawls are still in memory`);
 });
