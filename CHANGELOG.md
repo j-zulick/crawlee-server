@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.5.8 — Dec 2026
 
 - Fix (`mode: "crawl"`): when a queued page is refused by robots.txt or redirects to another host, a link that the page limit
   had left out is tried in its place, also after a restart. Before, such a crawl could stop below `max_pages`. This does not
