@@ -457,3 +457,30 @@ test('links left out for the page limit: a 2.5.1 journal still reports max_pages
   const old = whole.saved.map(({ cut, ...line }) => line);
   assert.equal((await runCrawl(body, policy, { journal: memoryJournal(old) })).stats.stopped, 'max_pages');
 });
+
+test('a 2.5.1 job that restarts twice after the upgrade still reports max_pages; duplicate pages keep to the journal limit', async t => {
+  const links = { '/': Array.from({ length: 9 }, (_, i) => `/p${i}`), '/cars': Array.from({ length: 9 }, (_, i) => `/car${i}`) };
+  const web = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('');
+    const car = req.url.startsWith('/car') ? '<script type="application/ld+json">{"@type":"Car","name":"2020 Honda Civic","vehicleIdentificationNumber":"2HGFC2F59LH000001","offers":{"price":"15000"}}</script>' : '';
+    const own = car ? Array.from({ length: 700 }, (_, i) => `${req.url}/x${i}`) : ['/p1', '/p0'];
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<title>Page</title>${car}<p>${'Some words. '.repeat(30)}</p>${(links[req.url] ?? own).map(u => `<a href="${u}">p</a>`).join('')}`);
+  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  const base = `http://127.0.0.1:${web.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  const body = { start_urls: [base + '/'], mode: 'crawl', max_pages: 3, max_depth: 3, concurrency: 1 };
+  let journal = memoryJournal([]); await runCrawl(body, policy, { journal });
+  const old = journal.saved.slice(0, 2).map(({ cut, ...line }) => line);
+  journal = memoryJournal(old); assert.equal((await runCrawl(body, policy, { journal })).stats.stopped, 'max_pages');
+  assert.ok(journal.saved.length > 3); assert.equal((await runCrawl(body, policy, { journal: memoryJournal(journal.saved.slice(0, 3)) })).stats.stopped, 'max_pages');
+
+  const cars = memoryJournal([]);
+  const out = await runCrawl({ start_urls: [base + '/cars'], mode: 'crawl', profile: 'vehicle', max_pages: 10, max_depth: 3, concurrency: 1 }, policy, { journal: cars });
+  assert.ok(out.stats.duplicates > 3, 'the case needs duplicates'); assert.equal(cars.saved.flatMap(l => l.cut ?? []).length, 1010);
+});
+
+test('of start URLs that are one page, the first is fetched', async t => {
+  const { base, hits } = await doubledSite(t); const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  const out = await runCrawl({ start_urls: [base + '/a', base + '/a?utm_source=x'], mode: 'page' }, policy);
+  assert.equal(hits['/a'], 1); assert.equal(hits['/a?utm_source=x'], undefined); assert.equal(out.stats.pages_fetched, 1);
+});

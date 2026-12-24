@@ -4,7 +4,8 @@
 
 - Fix: `stats.stopped` is `max_pages` exactly when the page limit left at least one page the crawl had found untried. It
   could be `null` although pages were left out (404 pages used places and the start page came through Firecrawl), or
-  `max_pages` although every page was fetched (a menu repeats links, or a site has exactly `max_pages` pages).
+  `max_pages` although every page was fetched (a menu repeats links, or a site has exactly `max_pages` pages). An untried
+  page counts even if robots.txt would refuse it, because robots.txt can be read only when the page is tried.
 - Fix: `mode: "sitemap"` applies `include_patterns` and `exclude_patterns` before `max_pages`. Before, a sitemap that lists
   other pages first could use up the limit, and matching pages were missed. A URL listed twice counts once.
 

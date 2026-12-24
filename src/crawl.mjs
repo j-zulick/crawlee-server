@@ -191,7 +191,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const cut = new Set(past.flatMap(l => l.cut ?? [])); const savedCut = new Set(cut);
   const reached = new Set(past.slice(1).map(l => l.key));
   // Enough left-out links to outnumber the pages a job can still try; more would only make the journal large.
-  const maxSavedCut = req.max_pages + 1000;
+  let cutToSave = req.max_pages + 1000 - past.reduce((n, l) => n + (l.cut?.length ?? 0), 0);
   const note = (type, ...args) => { apply[type](...args); current.getStore()?.fx.push([type, ...args]); };
   const queued = (url, depth) => {
     if (!journal) return;
@@ -217,7 +217,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     open.delete(key);
     // A link already in a saved line is not saved again, or every page would repeat the site's menu.
     const links = [...store.links].filter(([k, l]) => l.times > 0 && !savedLinks.has(k)).map(([k, l]) => [l.url, depths.get(k)]);
-    const left = [...store.cut].filter(k => !savedCut.has(k)).slice(0, Math.max(0, maxSavedCut - savedCut.size));
+    const left = [...store.cut].filter(k => !savedCut.has(k)).slice(0, Math.max(0, cutToSave));
+    cutToSave -= left.length;
     await save({ key, links, ...(left.length ? { cut: left } : {}) }, store);
     if (store.fx.every(e => e[0] !== 'duplicate')) { for (const [u] of links) savedLinks.add(keyOf(u)); for (const k of left) savedCut.add(k); }   // a duplicate's line can be dropped
   };
@@ -225,8 +226,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // duplicate adds its URL to the record and the journal must keep the record without it.
   const replay = structuredClone(past.flatMap(l => l.fx));
   for (const [type, ...args] of [...replay.filter(e => e[0] !== 'duplicate'), ...replay.filter(e => e[0] === 'duplicate')]) apply[type](...args);
-  // A journal from 2.5.1 or older counts the links left out but does not name them.
-  const cutUnknown = !!skippedCounts.limit && !past.some(l => l.cut);
+  // 2.5.1 and older counted the links left out but did not name them. The first line that has any tells which version it is:
+  // a job that has restarted since then also has newer lines.
+  const firstCut = past.find(l => l.cut || l.fx.some(([type, group, name]) => type === 'add' && group === 'skipped' && name === 'limit'));
+  const cutUnknown = !!firstCut && !firstCut.cut;
   if (resumed) await journal.replace(past);
 
   // Fetch one page through Firecrawl's browser. Returns { $, finalUrl } or null (and records why).
@@ -342,7 +345,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   else {
     const found = newPage();
     await current.run(found, discover);
-    seeds = [...new Map(seeds.map(u => [keyOf(u), u])).values()];
+    const unique = new Set(); seeds = seeds.filter(u => { const k = keyOf(u); return !unique.has(k) && unique.add(k); });
     const left = seeds.splice(req.max_pages).map(keyOf);
     for (const k of left) cut.add(k);
     await save({ seeds, ...(left.length ? { cut: left } : {}), starts: mapFellBackToStarts }, found);
