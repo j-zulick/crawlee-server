@@ -74,8 +74,8 @@ export function validateRequest(body, policy) {
 // crawl: the URLs found so far are kept.
 const MAX_SITEMAPS = 10;
 async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch, maps, onError) {
-  const origin = new URL(startUrl).origin;
-  const candidates = new URL(startUrl).pathname.endsWith('.xml') ? [startUrl] : [origin + '/sitemap.xml'];
+  const start = new URL(startUrl); start.hash = ''; const { origin } = start;
+  const candidates = [start.pathname.endsWith('.xml') ? start.href : origin + '/sitemap.xml'];
   const out = new Map(); const seen = new Set();   // by queue key: /a and /a/ are one page
   const unread = new Set();
   try {
@@ -85,14 +85,17 @@ async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch, maps, o
       const res = await fetcher(sm, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': policy.userAgent } });
       if (!res.ok) continue;
       const text = await res.text(); const xml = text.slice(0, 5_000_000);
-      if (text.length === xml.length && /<([\w-]+:)?(urlset|sitemapindex|loc)\b/i.test(xml)) { maps.read.add(sm); unread.delete(sm); }   // else cut, packed or no sitemap
-      const index = /<sitemapindex/i.test(xml);
-      const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map(m => m[1].replace(/&amp;/g, '&'));
+      if (text.length === xml.length && /<([\w-]{1,30}:)?(urlset|sitemapindex|loc)\b/i.test(xml)) { maps.read.add(sm); unread.delete(sm); }   // else cut, packed or no sitemap
+      // <loc> without a prefix or with the root element's own; <image:loc> is not a page. No part of the pattern can run past
+      // the next `<`, so its time grows with the length of the text only.
+      const [, prefix = '', root = ''] = /<([\w-]{1,30}:)?(urlset|sitemapindex)\b/i.exec(xml) ?? []; const index = /^sitemapindex$/i.test(root);
+      const loc = new RegExp(`<(?:${prefix})?loc>([^<]*)(?:<!\\[CDATA\\[([^<]*?)\\]\\]>\\s*)?</(?:${prefix})?loc\\s*>`, 'gi');
+      const locs = [...xml.matchAll(loc)].map(m => (m[2] ?? m[1].replace(/&amp;/g, '&')).trim()).filter(l => l && !/\s/.test(l));
       for (const l of locs) {
         let lu; try { lu = new URL(l); } catch { continue; }
-        const child = index && /\.xml(\.gz)?$/i.test(lu.pathname);
-        if (lu.origin !== origin) { if (child) unread.add(lu.href); continue; }
-        if (child) candidates.push(lu.href); else if (keep(lu.href) && !out.has(keyOf(lu.href))) out.set(keyOf(lu.href), lu.href);
+        if (index) lu.hash = '';   // every entry of an index is a sitemap, whatever its name
+        if (lu.origin !== origin) { if (index) unread.add(lu.href); continue; }
+        if (index) candidates.push(lu.href); else if (keep(lu.href) && !out.has(keyOf(lu.href))) out.set(keyOf(lu.href), lu.href);
         if (out.size >= cap) break;
       }
     }

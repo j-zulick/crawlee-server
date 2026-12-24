@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Fix (`mode: "sitemap"`): sitemaps with a namespace prefix (`<sm:loc>`) or CDATA are read, and every entry of a sitemap index
+  is treated as a sitemap, also when its name does not end in `.xml`. Before, such pages were missing without a notice.
+- Fix: the notice about sitemaps that were not read counts a sitemap once, also when start URLs spell its address differently.
+
 ## 2.5.7 — Dec 2026
 
 - `mode: "sitemap"`: `limitations` now says how many sitemaps were not read, or not to their end. At most 10 are read for a
