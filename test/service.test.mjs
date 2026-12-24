@@ -465,7 +465,8 @@ test('a hostile page does not hold the server: nested too deeply it is given up,
   const out = await read(good); assert.deepEqual([out.failures, out.records.map(r => r.url.slice(base.length)).sort()], [[], Object.keys(good).sort()]);
   const crawled = await runCrawl({ start_urls: [base + '/links', base + '/bare-links'], mode: 'crawl', max_pages: 5 }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }));
   assert.deepEqual([crawled.stats.pages_fetched, crawled.failures.length], [2, 3], 'their links are followed');
-  assert.ok(block < 5_000, `the server was held for ${block} ms`);
+  // About 2 seconds on an idle machine, several times that beside other tests; before, one of these pages took 35 or more.
+  assert.ok(block < 20_000, `the server was held for ${block} ms`);
   const rendered = await runCrawl({ start_urls: [base + '/nested'], mode: 'page', render: 'always' }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: base }), { firecrawlFetcher: async (_u, { body }) => Response.json({ success: true, data: { rawHtml: bad['/deep'], metadata: { url: JSON.parse(body).url, statusCode: 200 } } }) });
   assert.deepEqual(rendered.firecrawl.failures.map(f => f.outcome), ['page_too_complex']);
 });
