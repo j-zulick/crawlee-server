@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Fix (`mode: "sitemap"`): sitemaps with a namespace prefix (`<sm:loc>`) or CDATA are read, and every entry of a sitemap index
+  is treated as a sitemap, also when its name does not end in `.xml`. Before, such pages were missing without a notice.
+- Fix: the notice about sitemaps that were not read counts a sitemap once, also when start URLs spell its address differently.
 - Security: `css-what` 8.1.0 is installed instead of 6.2.2, which had three moderate advisories. `domutils` keeps its open
   advisories until `cheerio` allows a fixed version (SECURITY.md).
   Changed with it: in `selectors` and `link_selector`, a name that starts with `@`, `{`, `}` or `(` must now be escaped, as
