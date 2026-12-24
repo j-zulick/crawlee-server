@@ -650,3 +650,18 @@ test('a link that gets the room of another keeps its exact address and its small
   // A journal by 2.5.7 holds no addresses of left-out links: they stay left out, and the report says so.
   const old = await run([seeds, start].map(({ room, ...l }) => l)); assert.deepEqual([pathsOf(old), old.stats.stopped], [['/'], 'max_pages']);
 });
+
+test('a redirect from one start host to another is still followed on pages that Firecrawl fetched', async t => {
+  const web = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('');
+    if (req.headers.host.startsWith('127.')) { res.writeHead(301, { location: www + req.url }); return res.end(); }
+    res.setHeader('content-type', 'text/html'); res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>${['/a', '/b'].map(p => `<a href="${apex + p}">p</a>`).join('')}`);
+  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  const apex = `http://127.0.0.1:${web.address().port}`; const www = apex.replace('127.0.0.1', 'localhost');
+  const firecrawlFetcher = async (_u, init) => { const r = await fetch(JSON.parse(init.body).url); return Response.json({ success: true, data: { rawHtml: await r.text(), metadata: { url: r.url, statusCode: 200 } } }); };
+  const policy = localPolicy({ FIRECRAWL_URL: 'http://127.0.0.1:1', FIRECRAWL_API_KEY: 'fc-test-key' }); const whole = memoryJournal([]);
+  const body = { start_urls: [apex + '/', www + '/'], mode: 'crawl', max_depth: 2, max_pages: 10, render: 'always' };
+  const check = (out, when) => { for (const p of ['/a', '/b']) assert.ok(pathsOf(out).includes(p), `${p} ${when}`); };
+  check(await runCrawl(body, policy, { firecrawlFetcher, journal: whole }), 'at first');
+  for (let n = 1; n <= whole.saved.length; n++) check(await runCrawl(body, policy, { firecrawlFetcher, journal: memoryJournal(whole.saved.slice(0, n)) }), `after a cut at ${n}`);
+});

@@ -296,8 +296,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     if (nearer) links.get(key).nearer = true;   // saved also when Crawlee skips the link for the page limit
   };
   // enqueueLinks() marks links so that Crawlee skips one that redirects to another host, at no cost to the page limit. Links
-  // queued after a restart or by giveRoom() get the same mark. In browser mode such a page is loaded, and counts.
-  const linkTo = url => ({ url, ...(req.mode === 'crawl' && req.render !== 'browser' && depths.get(keyOf(url)) > 0 ? { enqueueStrategy: 'same-hostname' } : {}) });
+  // queued another way get the same mark, except where a redirect from one start host to another is followed: with several
+  // start hosts and Firecrawl. In browser mode such a page is loaded, and counts.
+  const markLinks = req.mode === 'crawl' && req.render !== 'browser' && (hosts.size === 1 || req.render === 'never' || !fc.enabled);
+  const linkTo = url => ({ url, ...(markLinks && depths.get(keyOf(url)) > 0 ? { enqueueStrategy: 'same-hostname' } : {}) });
   const depthOf = request => depths.get(request.uniqueKey) ?? 0;
   let runStarted = null; const ranBefore = Math.max(0, ...past.map(l => l.r || 0));
   const save = async (line, store) => {
@@ -418,8 +420,11 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     const key = request.uniqueKey ?? keyOf(request.url);
     // Crawlee does not count a queued page that robots.txt disallows or that redirects to another host, so its place goes to
     // a held page. Links can also have been left out while it took up room, so one of those is queued instead.
-    const next = ['robotsTxt', 'redirect'].includes(reason) && places.delete(key) ? await giveRoom() : null;
+    const free = ['robotsTxt', 'redirect'].includes(reason) && places.delete(key);
+    let next = free ? await giveRoom() : null;
     await save({ key, skipped: true, links: next ? [next] : [] }, own);
+    // While that line was being written this page still took up room, so a link can have been left out only then.
+    if (free && !next && (next = await giveRoom())) await save({ key, skipped: true, links: [next] }, newPage());
     if (next) await queue.addRequests([linkTo(next[0])]);
     if (['robotsTxt', 'redirect'].includes(reason)) inFlight.delete(key);
   };
@@ -583,7 +588,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         } else {
           const urls = linksFrom(page$, pageUrl);
           for (const u of urls) queued(u, depth + 1);
-          if (urls.length) await addRequests(urls, { strategy: 'same-hostname' });
+          if (urls.length) await addRequests(urls, markLinks ? { strategy: 'same-hostname' } : {});
         }
       }
       await emit(page$, pageUrl, via, source, !!httpError);

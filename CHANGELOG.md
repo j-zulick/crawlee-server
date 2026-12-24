@@ -3,10 +3,9 @@
 ## 2.5.8 — Dec 2026
 
 - Fix (`mode: "crawl"`): when a queued page is refused by robots.txt or redirects to another host, a link that the page limit
-  had left out is tried in its place, also after a restart. Before, such a crawl could stop below `max_pages`. This does not
-  apply to `render: "browser"`, where a page that redirects to another host counts. A link on a page that Firecrawl fetched
-  is now treated like any other link when it redirects to another host: it is refused and costs no page, also when that host
-  is one of the start hosts.
+  had left out is tried in its place, also after a restart. Before, such a crawl could stop below `max_pages`. A page that
+  redirects to another host still counts with `render: "browser"`, and, on pages fetched through Firecrawl or after a
+  restart, when the start URLs are on several hosts and Firecrawl is on.
 - Fix (`mode: "sitemap"`): sitemaps with a namespace prefix (`<sm:loc>`) or CDATA are read, and every entry of a sitemap index
   is treated as a sitemap, also when its name does not end in `.xml`. Before, such pages were missing without a notice.
 - Fix: the notice about sitemaps that were not read counts a sitemap once, also when start URLs spell its address differently.
