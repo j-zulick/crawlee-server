@@ -25,7 +25,7 @@ the page was fetched. One container, one token, safe against requests to private
 ```bash
 docker run -d --name crawlee-server -p 127.0.0.1:8794:8794 \
   -e CRAWL_TOKEN="$(openssl rand -hex 32 | tee crawl.token)" \
-  ghcr.io/j-zulick/crawlee-server:2.5.3
+  ghcr.io/j-zulick/crawlee-server:2.5.4
 
 curl -s localhost:8794/v1/crawl -H "Authorization: Bearer $(cat crawl.token)" -H 'Content-Type: application/json' -d '{
   "start_urls": ["https://books.toscrape.com/catalogue/category/books/poetry_23/index.html"],
@@ -48,7 +48,7 @@ Browser mode with device views (2.3.0) needs the `-browser` image, which adds Ch
 [docs/BROWSER.md](docs/BROWSER.md)):
 
 ```bash
-docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.5.3-browser
+docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.5.4-browser
 # then, for example:
 #   { "start_urls": ["https://example.com/listings"], "mode": "page", "render": "browser", "device": "mobile" }
 ```
@@ -84,7 +84,7 @@ Crawlee owns the queue, limits, robots.txt, SSRF checks and extraction. Firecraw
 | `profile` | `generic` | `generic` or `vehicle` |
 | `include_patterns` / `exclude_patterns` | — | globs; `*` = one path segment, `**` = anything |
 | `selectors` | — | named CSS selectors to return as fields (generic) or to override fields (vehicle) |
-| `max_pages`, `max_depth`, `concurrency` | 50, 2, 3 | capped by the server limits below |
+| `max_pages`, `max_depth`, `concurrency` | 50, 2, 3 | capped by the server limits below. `max_depth` counts the fewest clicks from a start URL |
 | `capture` | `false` | `true` stores the raw page for each record and adds `capture_id`, `sha256` and `fetched_at` to it (see [docs/CAPTURE.md](docs/CAPTURE.md)) |
 
 The response has `status`, `stats`, `records`, `failures`, `refused` (with reasons), a `firecrawl` block (pages

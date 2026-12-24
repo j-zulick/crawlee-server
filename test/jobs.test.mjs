@@ -561,3 +561,52 @@ test('a job that got on at every start is not taken for stuck when an early jour
   const again = await serve(t, { CRAWL_JOBS_DIR: dir2 }, async () => ({ status: 'ok' }));
   for (const id of ['a', 'b', 'c']) assert.equal((await again.ended(ID(id))).status, 'finished', id);
 });
+
+// A site as { path: [links] }. `slow` paths answer late, so a page can be found by a longer path before the short one is known.
+async function graphSite(t, links, slow = {}, { refuse = [], broken = [], away = [] } = {}) {
+  const hits = {};
+  const web = http.createServer((req, res) => {
+    const p = req.url; hits[p] = (hits[p] || 0) + 1;
+    if (p === '/robots.txt') return res.end(refuse.length ? `User-agent: *\n${refuse.map(r => `Disallow: ${r}$`).join('\n')}\n` : '');
+    setTimeout(() => {
+      if (away.includes(p)) { res.writeHead(302, { location: `http://localhost:${web.address().port}/away` }); return res.end(); }
+      if (broken.includes(p) && !req.headers['x-render']) { res.writeHead(500); return res.end('no'); }
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>${(links[p] ?? []).map(l => `<a href="${l}">p</a>`).join('')}`);
+    }, slow[p] ?? 0);
+  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  const firecrawlFetcher = async (_u, init) => { const { url } = JSON.parse(init.body); return Response.json({ success: true, data: { rawHtml: await (await fetch(url, { headers: { 'x-render': '1' } })).text(), metadata: { url, statusCode: 200 } } }); };
+  return { base: `http://127.0.0.1:${web.address().port}`, hits, firecrawlFetcher };
+}
+const pathsOf = out => out.records.map(r => new URL(r.url).pathname).sort();
+const localPolicy = (env = {}) => crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1,localhost', ...env });
+
+test('a page found first by a longer path still has its links followed up to max_depth', async t => {
+  const links = { '/': ['/x', '/y'], '/x': ['/m'], '/y': ['/n'], '/n': ['/m'], '/m': ['/z'], '/z': ['/too-deep'] };
+  const all = ['/', '/m', '/n', '/x', '/y', '/z']; const withFirecrawl = { FIRECRAWL_URL: 'http://127.0.0.1:1', FIRECRAWL_API_KEY: 'fc-test-key' };
+  for (const [name, render, broken, env] of [['plain', 'never', [], {}], ['rendered', 'always', [], withFirecrawl], ['recovered', 'auto', ['/', '/x'], withFirecrawl]]) {
+    const s = await graphSite(t, links, { '/x': 400 }, { broken });
+    const body = { start_urls: [s.base + '/'], mode: 'crawl', max_depth: 3, concurrency: 3, render }; const opts = { firecrawlFetcher: s.firecrawlFetcher };
+    const out = await runCrawl(body, localPolicy(env), opts);
+    assert.deepEqual(pathsOf(out), all, name); assert.equal(out.stats.stopped, null, name);
+    if (name === 'plain') for (const p of all) assert.equal(s.hits[p], 1, `${p} is fetched once`);
+    const whole = memoryJournal([]); assert.deepEqual(pathsOf(await runCrawl(body, localPolicy(env), { ...opts, journal: whole })), all, name);
+    for (let n = 1; n <= whole.saved.length; n++) assert.deepEqual(pathsOf(await runCrawl(body, localPolicy(env), { ...opts, journal: memoryJournal(whole.saved.slice(0, n)) })), all, `${name}, cut after ${n} lines`);
+  }
+});
+
+test('a page waits only for pages two levels up, and never holds up the crawl', async t => {
+  // /slow is one click away. The pages two clicks away do not wait for it; /c0, three clicks away, does.
+  const links = { '/': ['/slow', '/a'], '/a': ['/b0', '/b1', '/b2'], '/b0': ['/c0'] }; const order = [];
+  const s = await graphSite(t, links, { '/slow': 1500 }); const journal = memoryJournal([]); const add = journal.append;
+  journal.append = l => { order.push(new URL(l.key ?? s.base).pathname); return add(l); };
+  const out = await runCrawl({ start_urls: [s.base + '/'], mode: 'crawl', max_depth: 3, concurrency: 2 }, localPolicy(), { journal });
+  assert.equal(out.stats.pages_fetched, 7);
+  assert.ok(['/b0', '/b1', '/b2'].every(p => order.indexOf(p) < order.indexOf('/slow')), order.join()); assert.ok(order.indexOf('/slow') < order.indexOf('/c0'), order.join());
+  // Pages that end without a handler (robots.txt, a redirect to another host) or fail for good do not block deeper pages.
+  const odd = await graphSite(t, { '/': ['/no', '/away', '/bad', '/a'], '/a': ['/b'], '/b': ['/c'] }, { '/away': 200, '/bad': 200 }, { refuse: ['/no'], away: ['/away'], broken: ['/bad'] });
+  for (const max_pages of [50, 6]) for (const start of [['/'], ['/no', '/away', '/']]) {
+    const got = await runCrawl({ start_urls: start.map(p => odd.base + p), mode: 'crawl', max_depth: 3, max_pages, concurrency: 2, render: 'never' }, { ...localPolicy(), maxSeconds: 20 });
+    assert.deepEqual(pathsOf(got), ['/', '/a', '/b', '/c'], JSON.stringify([start, max_pages, got.stats])); assert.notEqual(got.stats.stopped, 'time_budget');
+  }
+});
