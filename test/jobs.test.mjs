@@ -540,3 +540,24 @@ test('a damaged journal line loses no page, although later lines leave out the l
     assert.deepEqual(new Set(usableLines(journal.saved).slice(1).map(l => l.key)), new Set(['', '/a', '/b', '/c'].map(u => base + u)));
   }
 });
+
+test('a job that got on at every start is not taken for stuck when an early journal line is damaged; a stuck one still is', async t => {
+  const dir = tempDir(t); const ID = c => c.repeat(48);
+  const seeds = { seeds: ['http://a.test/'], cut: [], fx: [], t: 1, r: 0 }; const page = p => ({ key: 'http://a.test' + p, fx: [], links: [], t: 1, r: 1 });
+  const S = n => ({ start: `2026-12-01T00:00:0${n}.000Z` }); const early = [S(1), S(2), S(3)]; const late = [page('/b'), page('/c'), S(4)];
+  const put = (id, lines) => { writeFileSync(join(dir, id + '.job.json'), JSON.stringify({ job_id: id, crawl_id: 'c', client_id: clientIdFromToken(TOKEN), created_at: new Date().toISOString(), request: OK })); writeFileSync(join(dir, id + '.journal'), lines.map(l => (typeof l === 'string' ? l : JSON.stringify(l)) + '\n').join('')); };
+  put(ID('a'), [...early, '{"see', page(''), ...late]);
+  put(ID('b'), [...early, seeds, '{"key', ...late]);
+  put(ID('c'), [...early, seeds, { ...page(''), links: [5] }, ...late]);   // whole JSON, damaged content: found by the crawl
+  put(ID('d'), [S(1), seeds, page(''), { ...S(2), stuck: 0 }, { ...S(3), stuck: 1 }, { ...S(4), stuck: 2 }, '{"key']);
+  const ran = {}; const crawl = async (_b, _p, { journal }) => {
+    await journal.replace(usableLines(journal.lines)); const id = 'abcd'[Object.keys(ran).length]; ran[id] = readFileSync(join(dir, ID(id) + '.journal'), 'utf8'); return { status: 'ok' };
+  };
+  const { ended } = await serve(t, { CRAWL_JOBS_DIR: dir }, crawl);
+  for (const id of ['a', 'b', 'c']) { const j = await ended(ID(id)); assert.deepEqual([j.status, j.restarts], ['finished', 4], id); }
+  assert.equal((await ended(ID('d'))).error, 'restart_limit');
+  // The server stops again before a page is finished: the file each run left behind must not look stuck either.
+  const dir2 = tempDir(t); for (const id of ['a', 'b', 'c']) { writeFileSync(join(dir2, ID(id) + '.job.json'), readFileSync(join(dir, ID(id) + '.job.json'))); writeFileSync(join(dir2, ID(id) + '.journal'), ran[id]); }
+  const again = await serve(t, { CRAWL_JOBS_DIR: dir2 }, async () => ({ status: 'ok' }));
+  for (const id of ['a', 'b', 'c']) assert.equal((await again.ended(ID(id))).status, 'finished', id);
+});
