@@ -69,29 +69,37 @@ export function validateRequest(body, policy) {
   };
 }
 
-// The sitemap's URLs that pass `keep`, each once, at most `cap`, and how many sitemaps were not read, or not to their end,
-// although there was room for more URLs.
+// The sitemap's URLs that pass `keep`, each once, at most `cap`. `maps` is shared by all start URLs of a crawl: the sitemaps
+// read to their end, and those known but not read so while there was room for more URLs. An error ends the reading, not the
+// crawl: the URLs found so far are kept.
 const MAX_SITEMAPS = 10;
-async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch) {
+async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch, maps, onError) {
   const origin = new URL(startUrl).origin;
   const candidates = new URL(startUrl).pathname.endsWith('.xml') ? [startUrl] : [origin + '/sitemap.xml'];
-  let unread = 0; const out = new Map(); const seen = new Set();   // by queue key: /a and /a/ are one page
-  while (candidates.length && out.size < cap && seen.size < MAX_SITEMAPS) {
-    const sm = candidates.shift(); if (seen.has(sm)) continue; seen.add(sm);
-    await checkUrl(sm, policy);
-    const res = await fetcher(sm, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': policy.userAgent } });
-    if (!res.ok) { unread++; continue; }
-    const text = await res.text(); const xml = text.slice(0, 5_000_000); if (text.length > xml.length) unread++;
-    const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map(m => m[1].replace(/&amp;/g, '&'));
-    for (const l of locs) {
-      let lu; try { lu = new URL(l); } catch { continue; }
-      if (lu.origin !== origin) continue;
-      if (/\.xml(\.gz)?$/i.test(lu.pathname) && /<sitemapindex/i.test(xml)) candidates.push(lu.href); else if (keep(lu.href) && !out.has(keyOf(lu.href))) out.set(keyOf(lu.href), lu.href);
-      if (out.size >= cap) break;
+  const out = new Map(); const seen = new Set();   // by queue key: /a and /a/ are one page
+  const unread = new Set();
+  try {
+    while (candidates.length && out.size < cap && seen.size < MAX_SITEMAPS) {
+      const sm = candidates.shift(); if (seen.has(sm)) continue; seen.add(sm); unread.add(sm);
+      await checkUrl(sm, policy);
+      const res = await fetcher(sm, { redirect: 'manual', signal: AbortSignal.timeout(15000), headers: { 'user-agent': policy.userAgent } });
+      if (!res.ok) continue;
+      const text = await res.text(); const xml = text.slice(0, 5_000_000);
+      if (text.length === xml.length && /<([\w-]+:)?(urlset|sitemapindex|loc)\b/i.test(xml)) { maps.read.add(sm); unread.delete(sm); }   // else cut, packed or no sitemap
+      const index = /<sitemapindex/i.test(xml);
+      const locs = [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/gi)].map(m => m[1].replace(/&amp;/g, '&'));
+      for (const l of locs) {
+        let lu; try { lu = new URL(l); } catch { continue; }
+        const child = index && /\.xml(\.gz)?$/i.test(lu.pathname);
+        if (lu.origin !== origin) { if (child) unread.add(lu.href); continue; }
+        if (child) candidates.push(lu.href); else if (keep(lu.href) && !out.has(keyOf(lu.href))) out.set(keyOf(lu.href), lu.href);
+        if (out.size >= cap) break;
+      }
     }
-  }
+  } catch (e) { onError(e); }
   // When the page limit is reached first, stats.stopped says so.
-  return { urls: [...out.values()], unread: out.size < cap ? unread + new Set(candidates.filter(u => !seen.has(u))).size : 0 };
+  if (out.size < cap) for (const u of [...unread, ...candidates.filter(u => !seen.has(u))]) maps.unread.add(u);
+  return [...out.values()];
 }
 
 const globToRe = g => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/?#]*').replace(/\u0000/g, '.*') + '$');
@@ -391,10 +399,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const discover = async () => {
     if (req.mode === 'sitemap') {
       const fromMap = [];
-      for (const s of req.start_urls) {
-        const { urls, unread } = await sitemapUrls(s, policy, req.max_pages + 1, keep, fetcher).catch(e => { note('failure', { url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' }); return { urls: [], unread: 0 }; });
-        fromMap.push(...urls); unreadSitemaps += unread;
-      }
+      const maps = { read: new Set(), unread: new Set() };
+      for (const s of req.start_urls) fromMap.push(...await sitemapUrls(s, policy, req.max_pages + 1, keep, fetcher, maps, e => note('failure', { url: s, error: e instanceof UrlRefused ? e.reason : 'sitemap_unavailable' })));
+      unreadSitemaps = [...maps.unread].filter(u => !maps.read.has(u)).length;
       seeds = fromMap;
       if (!seeds.length) seeds = req.start_urls;
     } else if (req.mode === 'map') {
@@ -418,6 +425,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     const unique = new Set(); seeds = seeds.filter(u => { const k = keyOf(u); return !unique.has(k) && unique.add(k); });
     const left = seeds.splice(req.max_pages).map(keyOf);
     for (const k of left) cut.add(k);
+    if (left.length) unreadSitemaps = 0;   // the page limit was reached first, stats.stopped says so
     await save({ seeds, cut: left, starts: mapFellBackToStarts, ...(unreadSitemaps ? { unread: unreadSitemaps } : {}) }, found);
   }
 
@@ -666,7 +674,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       'Fixed extraction (JSON-LD, microdata, then selectors). Records listing missing_required fields are candidates for LLM fallback.',
       ...(mapFails.length ? [`Firecrawl /v2/map failed for ${mapFails.length} start URL(s) (${[...new Set(mapFails.map(f => f.outcome))].join(', ')}); those sites' URLs were not discovered${mapFellBackToStarts ? ', so only the start URL(s) were crawled, without following links' : ''}.`] : []),
       ...(renderFails.length ? [`Firecrawl failed for ${renderFails.length} page(s) (${[...new Set(renderFails.map(f => f.outcome))].join(', ')}); those pages were not rendered, so JavaScript-built data on them is missing.`] : []),
-      ...(unreadSitemaps ? [`${unreadSitemaps} sitemap(s) were not read, or not to their end (at most ${MAX_SITEMAPS} per start URL and 5 MB each, or the site answered with an error); pages listed only there were not discovered.`] : []),
+      ...(unreadSitemaps ? [`${unreadSitemaps} sitemap(s) or more were not read, or not to their end (at most ${MAX_SITEMAPS} per start URL and 5 MB each, same site only, not packed, and only if the site answers without an error or redirect); pages listed only there were not discovered.`] : []),
       ...capNote,
       policy.respectRobots ? 'robots.txt is respected; disallowed pages are listed under refused (skipped_robotsTxt).' : 'robots.txt checking is OFF.',
     ],

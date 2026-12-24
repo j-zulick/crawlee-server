@@ -360,10 +360,11 @@ test('a site that never answers does not hold the connection after the time limi
 });
 
 test('sitemap mode says how many sitemaps were not read to their end', async t => {
-  const child = i => `/sm-${i}.xml`; let count = 12; const gone = new Set(); let pad = '';
+  const child = i => `/sm-${i}.xml`; let count = 12; const gone = new Set(); let pad = ''; let extra = ''; let dead = -2;
   const srv = http.createServer((req, res) => {
     const base = `http://${req.headers.host}`; const i = Number(/^\/sm-(\d+)\.xml$/.exec(req.url)?.[1] ?? -1);
-    if (req.url === '/sitemap.xml') return res.end(`<sitemapindex>${Array.from({ length: count }, (_, k) => `<loc>${base + child(k)}</loc>`).join('')}</sitemapindex>`);
+    if (req.url === '/sitemap.xml') return res.end(`<sitemapindex>${Array.from({ length: count }, (_, k) => `<loc>${base + child(k)}</loc>`).join('')}${extra}</sitemapindex>`);
+    if (i === dead) return req.socket.destroy();
     if (gone.has(i)) { res.statusCode = 500; return res.end(); }
     if (i >= 0) return res.end(`<urlset>${pad}<loc>${base}/page/${i}</loc></urlset>`);
     if (req.url === '/robots.txt') { res.statusCode = 404; return res.end(); }
@@ -371,13 +372,17 @@ test('sitemap mode says how many sitemaps were not read to their end', async t =
   });
   await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => srv.close());
   const base = `http://127.0.0.1:${srv.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
-  const run = async max_pages => {
-    const out = await runCrawl({ start_urls: [base + '/'], mode: 'sitemap', max_pages }, policy);
+  const run = async (max_pages, start = ['/']) => {
+    const out = await runCrawl({ start_urls: start.map(p => base + p), mode: 'sitemap', max_pages }, policy);
     return [out.stats.pages_fetched, out.limitations.filter(l => l.includes('sitemap(s)')).map(l => parseInt(l, 10))];
   };
   assert.deepEqual(await run(50), [9, [3]], 'the index and nine of its twelve sitemaps are read');
   assert.deepEqual(await run(5), [5, []], 'the page limit was reached first: stats.stopped tells that');
+  assert.deepEqual(await run(50, ['/', '/a']), [9, [3]], 'two start URLs of one site: each sitemap counts once');
+  assert.deepEqual(await run(50, ['/', child(9), child(10), child(11)]), [12, []], 'left out for one start URL, read for another');
   count = 4; assert.deepEqual(await run(50), [4, []], 'all read');
+  extra = '<loc>https://other.test/sm.xml</loc>'; assert.deepEqual(await run(50), [4, [1]], 'a sitemap on another site'); extra = '';
+  dead = 2; assert.deepEqual(await run(50), [2, [2]], 'no connection to the third: the pages of the first two are kept'); dead = -2;
   gone.add(2); assert.deepEqual(await run(50), [3, [1]], 'one answers with an error');
   gone.clear(); count = 1; pad = ' '.repeat(5_000_000); assert.deepEqual(await run(50), [1, [1]], 'cut at 5 MB: only the start URL is left');
 });

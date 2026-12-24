@@ -20,7 +20,7 @@ export async function memory(dir = '/sys/fs/cgroup') {
   const read = f => readFile(dir + '/' + f, 'utf8').catch(() => '');
   const [current, max, stat] = await Promise.all(['memory.current', 'memory.max', 'memory.stat'].map(read));
   const { rss, heapUsed } = process.memoryUsage(); const cache = Number(/^inactive_file (\d+)$/m.exec(stat)?.[1] ?? 0);
-  return { process_mb: mb(rss), heap_mb: mb(heapUsed), container_mb: mb(parseInt(current, 10) - cache), limit_mb: mb(parseInt(max, 10)) };
+  return { process_mb: mb(rss), heap_mb: mb(heapUsed), container_mb: mb(Math.max(0, parseInt(current, 10) - cache)), limit_mb: mb(parseInt(max, 10)) };
 }
 
 export function createServer({ env = process.env, crawl = runCrawl } = {}) {
