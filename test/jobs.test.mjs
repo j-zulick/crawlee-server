@@ -445,10 +445,11 @@ test('sitemap mode: patterns apply before the page limit, a URL listed twice cou
 });
 
 test('links left out for the page limit: a 2.5.1 journal still reports max_pages, and a journal names at most max_pages + 1000 of them', async t => {
+  let served = 0;   // every page has links of its own
   const web = http.createServer((req, res) => {
     if (req.url === '/robots.txt') return res.end('');
-    res.writeHead(200, { 'content-type': 'text/html' });
-    res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>${Array.from({ length: 700 }, (_, i) => `<a href="${req.url === '/' ? '' : req.url}/x${i}">p</a>`).join('')}`);
+    served++; res.writeHead(200, { 'content-type': 'text/html' });
+    res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>${Array.from({ length: 700 }, (_, i) => `<a href="/${served}/x${i}">p</a>`).join('')}`);
   }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
   const base = `http://127.0.0.1:${web.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
   const body = { start_urls: [base + '/'], mode: 'crawl', max_pages: 4, max_depth: 3, concurrency: 1 };
@@ -460,10 +461,11 @@ test('links left out for the page limit: a 2.5.1 journal still reports max_pages
 
 test('a 2.5.1 job that restarts twice after the upgrade still reports max_pages; duplicate pages keep to the journal limit', async t => {
   const links = { '/': Array.from({ length: 9 }, (_, i) => `/p${i}`), '/cars': Array.from({ length: 9 }, (_, i) => `/car${i}`) };
+  let served = 0;
   const web = http.createServer((req, res) => {
     if (req.url === '/robots.txt') return res.end('');
-    const car = req.url.startsWith('/car') ? '<script type="application/ld+json">{"@type":"Car","name":"2020 Honda Civic","vehicleIdentificationNumber":"2HGFC2F59LH000001","offers":{"price":"15000"}}</script>' : '';
-    const own = car ? Array.from({ length: 700 }, (_, i) => `${req.url}/x${i}`) : ['/p1', '/p0'];
+    served++; const car = req.url.startsWith('/car') ? '<script type="application/ld+json">{"@type":"Car","name":"2020 Honda Civic","vehicleIdentificationNumber":"2HGFC2F59LH000001","offers":{"price":"15000"}}</script>' : '';
+    const own = car ? Array.from({ length: 700 }, (_, i) => `/car/${served}/x${i}`) : ['/p1', '/p0'];
     res.writeHead(200, { 'content-type': 'text/html' });
     res.end(`<title>Page</title>${car}<p>${'Some words. '.repeat(30)}</p>${(links[req.url] ?? own).map(u => `<a href="${u}">p</a>`).join('')}`);
   }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
@@ -483,4 +485,26 @@ test('of start URLs that are one page, the first is fetched', async t => {
   const { base, hits } = await doubledSite(t); const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
   const out = await runCrawl({ start_urls: [base + '/a', base + '/a?utm_source=x'], mode: 'page' }, policy);
   assert.equal(hits['/a'], 1); assert.equal(hits['/a?utm_source=x'], undefined); assert.equal(out.stats.pages_fetched, 1);
+});
+
+test('duplicates that repeat one menu do not crowd a left-out page from the journal: same stopped after a cut at any line', async t => {
+  for (const extra of [true, false]) {
+    const menu = Array.from({ length: 49 }, (_, i) => `/v${i}`);
+    const web = http.createServer((req, res) => {
+      if (req.url === '/robots.txt') return res.end('');
+      const links = req.url === '/v0' ? [] : req.url === '/v30' && extra ? [...menu, '/extra'] : menu;   // the listing itself has no menu
+      const car = req.url === '/' ? '' : '<script type="application/ld+json">{"@type":"Car","name":"2020 Honda Civic","vehicleIdentificationNumber":"2HGFC2F59LH000001","offers":{"price":"15000"}}</script>';
+      res.writeHead(200, { 'content-type': 'text/html' }); res.end(`<title>Page</title>${car}<p>${'Some words. '.repeat(30)}</p>${links.map(u => `<a href="${u}">p</a>`).join('')}`);
+    }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+    const base = `http://127.0.0.1:${web.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+    const body = { start_urls: [base + '/'], mode: 'crawl', profile: 'vehicle', max_pages: 50, max_depth: 3, concurrency: 1 };
+    const want = extra ? 'max_pages' : null; const whole = memoryJournal([]);
+    assert.equal((await runCrawl(body, policy, { journal: whole })).stats.stopped, want);
+    const cut = whole.saved.flatMap(l => l.cut ?? []); assert.equal(new Set(cut).size, cut.length, 'each name is saved once');
+    for (let n = 1; n <= whole.saved.length; n += 5) assert.equal((await runCrawl(body, policy, { journal: memoryJournal(whole.saved.slice(0, n)) })).stats.stopped, want, `cut after ${n} lines`);
+    assert.equal((await runCrawl(body, policy, { journal: memoryJournal(whole.saved) })).stats.stopped, want, 'cut after the last line');
+    // The listing's own line was still being written at the stop, so its duplicates are fetched again.
+    const lost = whole.saved.filter(l => l.key !== base + '/v0');
+    assert.equal((await runCrawl(body, policy, { journal: memoryJournal(lost) })).stats.stopped, want, 'without the line of the listing');
+  }
 });
