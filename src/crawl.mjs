@@ -127,8 +127,9 @@ export async function checkStarts(startUrls, policy) {
 const keyOf = url => new QueuedRequest({ url }).uniqueKey;
 
 // Journal lines (docs/JOBS.md): one { seeds, cut, fx, t } once discovery is done, then one { key, fx, links, cut, t, r } per
-// finished page. `cut` holds the keys of links left out for the page limit. Drops what cannot be replayed: damaged lines,
-// and a page recorded as a duplicate of a listing whose own page never finished. Dropped pages are fetched again.
+// finished page. `cut` holds the keys of links left out for the page limit. Drops what cannot be replayed: the first
+// damaged line and all after it, because a line leaves out links that an earlier line holds; and a page recorded as a
+// duplicate of a listing whose own page never finished. Dropped pages are fetched again.
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const isName = v => typeof v === 'string' && !(v in Object.prototype);
 const FX = {
@@ -141,10 +142,10 @@ const FX = {
 const replayable = l => Array.isArray(l?.fx) && l.fx.every(e => Array.isArray(e) && Object.hasOwn(FX, e[0]) && FX[e[0]](...e.slice(1)));
 const listingsIn = fx => fx.filter(e => e[0] === 'record' && e[2]).map(e => e[2]);
 const cutOk = l => l.cut === undefined || (Array.isArray(l.cut) && l.cut.every(k => typeof k === 'string'));
-export function usableLines(lines) {
-  const seeds = lines.find(l => Array.isArray(l?.seeds) && l.seeds.every(u => URL.canParse(u)) && cutOk(l) && replayable(l));
-  if (!seeds) return [];
-  const pages = lines.filter(l => typeof l?.key === 'string' && URL.canParse(l.key) && replayable(l) && Array.isArray(l.links) && l.links.every(x => Array.isArray(x) && URL.canParse(x[0]) && Number.isInteger(x[1])) && cutOk(l));
+const pageOk = l => typeof l?.key === 'string' && URL.canParse(l.key) && replayable(l) && Array.isArray(l.links) && l.links.every(x => Array.isArray(x) && URL.canParse(x[0]) && Number.isInteger(x[1])) && cutOk(l);
+export function usableLines([seeds, ...rest]) {
+  if (!(Array.isArray(seeds?.seeds) && seeds.seeds.every(u => URL.canParse(u)) && cutOk(seeds) && replayable(seeds))) return [];
+  const bad = rest.findIndex(l => !pageOk(l)); const pages = bad < 0 ? rest : rest.slice(0, bad);
   const listings = new Set(pages.flatMap(l => listingsIn(l.fx)));
   return [seeds, ...pages.filter(l => l.fx.every(e => e[0] !== 'duplicate' || listings.has(e[1])))];
 }
@@ -232,7 +233,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   for (const [type, ...args] of [...replay.filter(e => e[0] !== 'duplicate'), ...replay.filter(e => e[0] === 'duplicate')]) apply[type](...args);
   // A journal started by 2.5.1 or older counts the links left out but does not name them; its first line has no `cut`.
   const oldJournal = resumed && !past[0].cut;
-  if (resumed) await journal.replace(past);
+  if (journal?.lines.length) await journal.replace(past);   // also when nothing is usable: new lines must not follow damaged ones
 
   // Fetch one page through Firecrawl's browser. Returns { $, finalUrl } or null (and records why).
   const render = async url => {

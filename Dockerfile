@@ -29,7 +29,7 @@ ARG TARGETPLATFORM
 ARG TESTS=native
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 WORKDIR /app
-# Copying from `build` makes this target depend on it, so the full suite has passed before Chromium is added.
+# Copying from `build` makes this target depend on it, so on a native build the full suite has passed before Chromium is added.
 COPY --from=build /app/node_modules ./node_modules
 COPY package.json package-lock.json NOTICES.md LICENSE ./
 RUN apt-get update && apt-get install -y --no-install-recommends procps \

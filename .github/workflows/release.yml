@@ -17,6 +17,7 @@ jobs:
   # The image job builds arm64 under emulation, where the tests crash. They run here on a real arm64 machine instead.
   arm64:
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with: { ref: "${{ github.event.inputs.tag || github.ref }}" }
@@ -63,7 +64,7 @@ jobs:
           subject-name: ghcr.io/${{ github.repository }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
-      # Browser image: same tag plus "-browser" (e.g. 2.3.0-browser, 2.3-browser). The build runs the browser tests on amd64.
+      # Browser image: same tag plus "-browser" (e.g. 2.3.0-browser, 2.3-browser). The build runs the browser tests on amd64, the arm64 job on arm64.
       - id: meta-browser
         uses: docker/metadata-action@v6
         with:

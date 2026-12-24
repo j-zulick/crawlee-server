@@ -24,9 +24,14 @@ export function jobsPolicy(env = {}) {
   return Object.freeze({ dir, maxQueued: int(env.CRAWL_JOBS_MAX_QUEUED, 10), maxStored: int(env.CRAWL_JOBS_MAX_STORED, 100), ttlDays: int(env.CRAWL_JOBS_TTL_DAYS, 7) });
 }
 
-// Whole lines only: a line cut off by a crash, or damaged, is left out and its page is fetched again.
+// The lines up to the first one cut off by a crash or damaged. Later lines rely on the ones before them, so their pages are
+// fetched again too.
 const isLine = l => !!l && typeof l === 'object' && (typeof l.start === 'string' || (Array.isArray(l.fx) && l.fx.every(Array.isArray) && (Array.isArray(l.seeds) || typeof l.key === 'string')));
-const parseLines = text => text.split('\n').flatMap(l => { try { const o = JSON.parse(l); return isLine(o) ? [o] : []; } catch { return []; } });
+const parseLines = text => {
+  const lines = [];
+  for (const l of text.split('\n')) { try { const o = JSON.parse(l); if (!isLine(o)) break; lines.push(o); } catch { break; } }
+  return lines;
+};
 
 // Reads a regular file of a bounded size. A link, pipe or device in the directory is refused instead of followed.
 const MAX_FILE_BYTES = 100_000_000;

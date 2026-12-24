@@ -70,7 +70,7 @@ take one of the `CRAWL_MAX_QUEUED` places.
 **A job that kills the server stops being retried.** After 3 starts in a row without one more finished page it fails with
 `restart_limit`.
 
-**Damaged files.** A damaged journal line is ignored and its page fetched again. A job whose file or journal can't be read (also a
+**Damaged files.** A damaged journal line and all lines after it are ignored, and their pages are fetched again. A job whose file or journal can't be read (also a
 link, pipe or file over 100 MB) is logged as `job_unreadable`, left in place and answered with 404; other jobs are not affected.
 A job that failed with `job_store_write_failed` keeps what it had saved and is tried again after the next restart.
 
