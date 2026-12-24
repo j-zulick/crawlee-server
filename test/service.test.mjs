@@ -460,6 +460,21 @@ test('a page whose record is ready when the answer is due counts as read, althou
   const before = structuredClone(out); await tail; await delay(1_500); assert.deepEqual(out, before);
 });
 
+test('no Firecrawl render starts or goes on after the answer', async t => {
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') { res.statusCode = 404; return res.end(); }
+    res.setHeader('content-type', 'text/html');
+    res.end(req.url === '/' ? '<title>Home</title><p>' + 'words '.repeat(60) + [1, 2, 3, 4, 5].map(i => `<a href="/js/${i}">x</a>`).join('') : '<div id="root"></div><script>1</script>');
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const base = `http://127.0.0.1:${srv.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: base });
+  let begun = 0; let open = 0;
+  const firecrawlFetcher = (_url, { signal }) => { begun++; open++; return new Promise((_, reject) => signal.addEventListener('abort', () => { open--; reject(signal.reason); }, { once: true })); };
+  let tail; const out = await runCrawl({ start_urls: [base + '/'], mode: 'crawl', concurrency: 5 }, policy, { answerBy: Date.now() + 17_000, after: p => { tail = p; }, firecrawlFetcher });
+  assert.deepEqual([out.stats.pages_fetched, out.failures.map(f => f.error)], [1, Array(5).fill('not_finished')]);
+  await tail; await delay(500); assert.deepEqual([begun, open], [2, 0], 'two places: three pages waited for one');
+});
+
 test('/v1/crawl: a request that waited too long is told busy, one that got its turn answers in time, a stuck crawl ends the wait', async t => {
   const gates = []; const seen = [];
   const crawl = async (body, _policy, { answerBy, after }) => { seen.push(answerBy - Date.now()); const hold = new Promise(r => gates.push(r)); if (body.start_urls[0].endsWith('/tail')) { after(hold); return { status: 'ok' }; } await hold; return { status: 'ok' }; };

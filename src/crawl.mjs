@@ -216,6 +216,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // of the time. What is still to be cleaned up when the answer goes out is handed to after().
   const stopAt = answerBy - GRACE_MS; const findBy = Date.now() + Math.round((stopAt - Date.now()) / 2);   // AbortSignal.timeout() takes whole numbers only
   let ended = false; let givenUp = 0;
+  const over = new AbortController();   // ends Firecrawl renders, also those that wait for a place
   // A resumed job passed this check when it started; every page is checked again before it is fetched.
   if (!resumed) await checkStarts(req.start_urls, policy);
   const hosts = new Set(req.start_urls.map(u => new URL(u).hostname.toLowerCase()));
@@ -319,7 +320,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // Fetch one page through Firecrawl's browser. Returns { $, finalUrl } or null (and records why).
   const render = async url => {
     if (fcStats.rendered + fcStats.failures.length >= policy.firecrawl.maxRendersPerCrawl) { note('add', 'firecrawl', 'budget_skips', 1); return null; }
-    const r = await fc.scrapeHtml(url);
+    const r = await fc.scrapeHtml(url, { signal: over.signal });
     if (!r.ok) { note('render_failed', { url, outcome: r.outcome }); return null; }
     let finalUrl = r.final_url || url;
     try { await checkUrl(finalUrl, policy); } catch (e) { note('refused', { url: finalUrl, reason: e instanceof UrlRefused ? e.reason : 'invalid_url' }); return null; }
@@ -638,6 +639,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   if (leftMs <= 0) stoppedReason = 'time_budget';
   let timer; let endTimer;
   const cleanUp = async () => {
+    over.abort();
     await crawler.destroy();
     await queue.drop().catch(() => {});
     // Crawlee also keeps this crawl's key-value store in a global cache until it is dropped.
@@ -654,13 +656,13 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     // A page that has its result was read; only its capture can still be missing.
     for (const [key, url] of inFlight) {
       const page = open.get(key);
-      if (page?.fx.some(e => ['record', 'duplicate', 'failure', 'refused'].includes(e[0]))) { if (store && page.fx.some(e => e[0] === 'record') && !page.fx.some(e => e[0] === 'not_stored' || e[1] === 'capture')) apply.not_stored('not_finished', url); continue; }
+      if (page?.fx.some(e => ['record', 'duplicate', 'failure'].includes(e[0]) || (e[0] === 'refused' && !page.counted))) { if (store && page.fx.some(e => e[0] === 'record') && !page.fx.some(e => e[0] === 'not_stored' || e[1] === 'capture')) apply.not_stored('not_finished', url); continue; }
       if (page?.counted) run.pages--;
       bStats.rendered -= page?.fx.filter(e => e[1] === 'browser' && e[2] === 'rendered').length ?? 0;
       unfinished.push({ url, error: 'not_finished' });
     }
     failures.unshift(...unfinished); givenUp = unfinished.length;   // first, because the report shows 50 at most
-    ended = true; endPages(); httpClient.release();
+    ended = true; endPages(); over.abort(); httpClient.release();
     if (guardProxy) { bStats.blocked_connections = guardProxy.blocked.length; crawler.browserPool.destroy().catch(() => {}); }
   };
   let working = null;
