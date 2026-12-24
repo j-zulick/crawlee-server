@@ -508,3 +508,19 @@ test('duplicates that repeat one menu do not crowd a left-out page from the jour
     assert.equal((await runCrawl(body, policy, { journal: memoryJournal(lost) })).stats.stopped, want, 'without the line of the listing');
   }
 });
+
+test('pages that finish while an earlier line is being written do not save the menu again, and a page left out later is still named', async t => {
+  const menu = Array.from({ length: 300 }, (_, i) => `/v${i}`);
+  const web = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('');
+    const body = `<title>Page</title><p>${'Some words. '.repeat(30)}</p>${(req.url === '/v280' ? [...menu, '/extra'] : menu).map(u => `<a href="${u}">p</a>`).join('')}`;
+    setTimeout(() => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(body); }, 10);
+  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  const base = `http://127.0.0.1:${web.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  const body = { start_urls: [base + '/'], mode: 'crawl', max_pages: 300, max_depth: 3, concurrency: 5 };
+  const slow = memoryJournal([]); const { append } = slow; let last = Promise.resolve();   // one write at a time, 25 ms each, like a slow disk
+  slow.append = line => (last = last.then(() => new Promise(r => setTimeout(r, 25))).then(() => append(line)));
+  assert.equal((await runCrawl(body, policy, { journal: slow })).stats.stopped, 'max_pages');
+  const cut = slow.saved.flatMap(l => l.cut ?? []); assert.equal(new Set(cut).size, cut.length, 'each name is saved once'); assert.ok(cut.includes(base + '/extra'));
+  assert.equal((await runCrawl(body, policy, { journal: memoryJournal(slow.saved) })).stats.stopped, 'max_pages');
+});

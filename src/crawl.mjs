@@ -193,7 +193,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const cut = new Set(past.flatMap(l => l.cut ?? [])); const savedCut = new Set(cut);
   const reached = new Set(past.slice(1).map(l => l.key));
   // Enough left-out links to outnumber the pages a job can still try; more would only make the journal large.
-  let cutToSave = req.max_pages + 1000 - past.reduce((n, l) => n + (l.cut?.length ?? 0), 0);
+  const named = new Set(cut); const maxNamed = req.max_pages + 1000;
   const note = (type, ...args) => { apply[type](...args); current.getStore()?.fx.push([type, ...args]); };
   const queued = (url, depth) => {
     if (!journal) return;
@@ -219,12 +219,12 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     open.delete(key);
     // A link already in a saved line is not saved again, or every page would repeat the site's menu.
     const links = [...store.links].filter(([k, l]) => l.times > 0 && !savedLinks.has(k)).map(([k, l]) => [l.url, depths.get(k)]);
-    const left = [...store.cut].filter(k => !savedCut.has(k)).slice(0, Math.max(0, cutToSave));
-    cutToSave -= left.length;
-    await save({ key, links, ...(left.length ? { cut: left } : {}) }, store);
+    const left = [...store.cut].filter(k => !savedCut.has(k)).filter(k => named.has(k) || (named.size < maxNamed && named.add(k)));
+    // Lines are written in the order of these calls, so what this line holds counts as saved before it is on disk.
     for (const k of listingsIn(store.fx)) savedListings.add(k);
     // The line of a duplicate can be dropped as long as its listing has no line, so what it holds is then saved again.
     if (store.fx.every(e => e[0] !== 'duplicate' || savedListings.has(e[1]))) { for (const [u] of links) savedLinks.add(keyOf(u)); for (const k of left) savedCut.add(k); }
+    await save({ key, links, ...(left.length ? { cut: left } : {}) }, store);
   };
   // Replay: a duplicate can be saved before the listing it repeats, so duplicates go last. Replayed on copies, because a
   // duplicate adds its URL to the record and the journal must keep the record without it.
