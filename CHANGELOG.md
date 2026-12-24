@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Security: `css-what` 8.1.0 is installed instead of 6.2.2, which had three moderate advisories. `domutils` keeps its open
+  advisories until `cheerio` allows a fixed version (SECURITY.md).
+  Changed with it: in `selectors` and `link_selector`, a name that starts with `@`, `{`, `}` or `(` must now be escaped, as
+  CSS asks: `[\\@click]` in JSON, not `[@click]`. Unescaped it is an error: the field is empty or the page fails.
+
 ## 2.5.7 — Dec 2026
 
 - `mode: "sitemap"`: `limitations` now says how many sitemaps were not read, or not to their end. At most 10 are read for a
