@@ -571,7 +571,6 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       // a record. Firecrawl can still get the real page where plain HTTP could not.
       const rendered = needsRender($, finalUrl) ? await render(finalUrl) : null;
       if (httpError && !rendered) { note('failure', { url: finalUrl, error: httpError }); return; }
-      if (httpError) note('add', 'firecrawl', 'fallback_after_http_failure', 1);
       countPage();
       let page$ = $, pageUrl = finalUrl, via = 'http', source = null;
       if (rendered) { page$ = rendered.$; pageUrl = rendered.finalUrl; via = 'firecrawl'; source = rendered.source; }
@@ -592,6 +591,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         }
       }
       await emit(page$, pageUrl, via, source, !!httpError);
+      if (httpError) note('add', 'firecrawl', 'fallback_after_http_failure', 1);
     }, handlerSecs),
     failedRequestHandler: perPage(async ({ request }, error) => {
       const reason = error instanceof UrlRefused ? error.reason : String(error?.message || error).slice(0, 160);
@@ -601,7 +601,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       if (!(error instanceof UrlRefused) && req.render !== 'never') try {
         const r = await render(request.url);
         if (r) {
-          note('add', 'firecrawl', 'fallback_after_http_failure', 1); countPage();
+          countPage();
           const depth = depthOf(request);
           if (req.mode === 'crawl' && depth < req.max_depth) {
             const urls = linksFrom(r.$, r.finalUrl);
@@ -609,9 +609,10 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
             if (urls.length) await queue.addRequests(urls.map(linkTo));
           }
           await emit(r.$, r.finalUrl, 'firecrawl', r.source, true);
+          note('add', 'firecrawl', 'fallback_after_http_failure', 1);
           return;
         }
-      } catch (e) { console.error('firecrawl_page_unreadable', String(e?.message || e).slice(0, 160)); }
+      } catch (e) { console.error('firecrawl_page_unreadable', JSON.stringify([request.url, String(e?.message || e).slice(0, 160)])); }
       note('failure', { url: request.url, error: reason });
     }),
   });

@@ -337,5 +337,6 @@ test('a page from Firecrawl that cannot be read fails alone; the rest of the cra
     const out = await runCrawl({ start_urls: ['/fine', '/deep', '/blocked'].map(p => base + p), mode: 'page', render }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: base }), { firecrawlFetcher });
     assert.deepEqual(out.records.map(r => r.url), [base + '/fine'], render);
     assert.deepEqual(out.failures.map(f => f.url).sort(), [base + '/blocked', base + '/deep'], render);
+    assert.equal(out.firecrawl.http_failures_recovered, 0, render);
   }
 });

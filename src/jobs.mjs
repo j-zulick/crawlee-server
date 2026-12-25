@@ -60,7 +60,7 @@ function jobError(e) {
   if (e instanceof BadRequest) return { error: e.message };
   if (e instanceof UrlRefused) return { error: 'url_refused', reason: e.reason, ...(e.refused && { refused: e.refused }) };
   if (e?.message === 'browser_unavailable') return { error: 'browser_unavailable' };
-  console.error('job_error', e?.name, String(e?.message || '').slice(0, 200));
+  console.error('job_error', e?.name, JSON.stringify(String(e?.message || '').slice(0, 200)));
   return { error: 'crawl_failed' };
 }
 
