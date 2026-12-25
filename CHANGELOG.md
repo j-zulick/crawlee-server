@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fix: when Firecrawl returns a page that can't be read, for example one nested thousands of levels deep, only that page is
+  listed in `failures`. Before, the whole crawl ended in an error and its other pages were lost.
+
 ## 2.5.8 — Dec 2026
 
 - Fix (`mode: "crawl"`): when a queued page is refused by robots.txt or redirects to another host, a link that the page limit

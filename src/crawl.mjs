@@ -596,7 +596,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     failedRequestHandler: perPage(async ({ request }, error) => {
       const reason = error instanceof UrlRefused ? error.reason : String(error?.message || error).slice(0, 160);
       // Plain HTTP failed (blocked, 403, timeout): try the same URL through Firecrawl before giving up.
-      if (!(error instanceof UrlRefused) && req.render !== 'never') {
+      // An error in here would end the whole crawl. HTML that Firecrawl returned but that can't be read (nested too deeply, for
+      // example) fails only this page.
+      if (!(error instanceof UrlRefused) && req.render !== 'never') try {
         const r = await render(request.url);
         if (r) {
           note('add', 'firecrawl', 'fallback_after_http_failure', 1); countPage();
@@ -609,7 +611,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
           await emit(r.$, r.finalUrl, 'firecrawl', r.source, true);
           return;
         }
-      }
+      } catch (e) { console.error('firecrawl_page_unreadable', String(e?.message || e).slice(0, 160)); }
       note('failure', { url: request.url, error: reason });
     }),
   });
