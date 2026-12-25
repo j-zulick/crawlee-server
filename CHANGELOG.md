@@ -20,6 +20,7 @@
 - A link repeated on a page is handled once, with `<base href>` respected everywhere. Links over 8,000 characters are left
   out (`links_not_followed.too_long`). A page is read up to 25 MB, unpacked. A record of more than a million characters is cut
   and marked `truncated`, and a crawl ends when its pages reach 40 MB (`stats.stopped` is `report_full`).
+- `/healthz` shows when Firecrawl last rendered a page and last failed to (`firecrawl_renders`).
 - What Crawlee prints appears in the server log as one quoted `crawl_log` line per line.
 
 ## 2.6.0 — Dec 2026

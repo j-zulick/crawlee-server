@@ -60,10 +60,18 @@ export function createServer({ env = process.env, crawl = isolated(isolationPoli
   const release = () => { const n = waiters.shift(); if (n) n(); else running--; };
   const acquireForJob = async () => { if (running < 1) { running++; return; } jobWaiting++; await new Promise(r => waiters.push(r)); jobWaiting--; };
   let served = 0;
+  // When Firecrawl last rendered a page and last failed to, since the server started: `firecrawl: true` only says that it is set up.
+  const renders = { last_success: null, last_failure: null, last_failure_outcome: null };
+  const done = out => {
+    served++; const at = new Date().toISOString(); const failed = out?.firecrawl?.failures?.at(-1);
+    if (out?.firecrawl?.pages_rendered > 0) renders.last_success = at;
+    if (failed) Object.assign(renders, { last_failure: at, last_failure_outcome: failed.outcome });
+    return out;
+  };
   const jobsCfg = jobsPolicy(env);
   const jobs = jobsCfg && new JobRunner(jobsCfg, { acquire: acquireForJob, release, run: async (body, opts) => {
     // A job that the server's stop cuts off has no result: its journal stays, and the next start goes on with it.
-    const out = await crawl(body, policy, { ...opts, signal: stopping.signal }); if (stopping.signal.aborted) throw new JobInterrupted(); served++; return out;
+    const out = await crawl(body, policy, { ...opts, signal: stopping.signal }); if (stopping.signal.aborted) throw new JobInterrupted(); return done(out);
   } });
 
   const send = (res, code, obj) => { const b = JSON.stringify(obj); res.writeHead(code, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b), 'cache-control': 'no-store' }); res.end(b); };
@@ -107,7 +115,7 @@ export function createServer({ env = process.env, crawl = isolated(isolationPoli
   const server = http.createServer(async (req, res) => {
     const arrived = Date.now();
     try {
-      if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true, version: VERSION, memory: await memory(), firecrawl: !!policy.firecrawl, browser: policy.browser ? { devices: DEVICE_NAMES } : false, robots: policy.respectRobots ? 'respected' : 'ignored', running, queued: waiters.length, served, ...(jobs && { jobs: jobs.counts() }) });
+      if (req.method === 'GET' && req.url === '/healthz') return send(res, 200, { ok: true, version: VERSION, memory: await memory(), firecrawl: !!policy.firecrawl, ...(policy.firecrawl && { firecrawl_renders: renders }), browser: policy.browser ? { devices: DEVICE_NAMES } : false, robots: policy.respectRobots ? 'respected' : 'ignored', running, queued: waiters.length, served, ...(jobs && { jobs: jobs.counts() }) });
       const clientId = resolveClient(req);
       if (!clientId) return send(res, 401, { error: 'unauthorized' });
       if (req.method === 'GET' && req.url.startsWith('/v1/captures/')) return await serveCapture(req, res, clientId);
@@ -142,7 +150,7 @@ export function createServer({ env = process.env, crawl = isolated(isolationPoli
       const out = await Promise.race([work, new Promise(r => { timer = setTimeout(r, answerBy - Date.now(), null); })]).finally(() => clearTimeout(timer));
       if (left.signal.aborted) return res.destroy();
       if (!out) return send(res, 504, { error: 'crawl_timed_out' });   // stuck before or after the crawl itself
-      served++; return send(res, 200, out);
+      return send(res, 200, done(out));
     } catch (e) {
       if (e instanceof BadRequest) return send(res, 400, { error: e.message });
       if (e instanceof UrlRefused) return send(res, 400, { error: 'url_refused', reason: e.reason, ...(e.refused && { refused: e.refused }) });

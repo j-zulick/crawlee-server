@@ -158,8 +158,12 @@ describe('one process per crawl', { concurrency: 3 }, () => {
     const spa = '<html><body><div id="root"></div><script>1</script></body></html>'; const s = await site(t, { '/js': spa, '/bad': spa });
     const fc = http.createServer((q, r) => { let b = ''; q.on('data', c => { b += c; }).on('end', () => { const { url } = JSON.parse(b); if (url.endsWith('/bad')) { r.statusCode = 500; return r.end(); } r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ success: true, data: { rawHtml: ok, metadata: { url, statusCode: 200 } } })); }); }).listen(0, '127.0.0.1');
     await once(fc, 'listening'); t.after(() => { fc.closeAllConnections(); fc.close(); });
-    const out = await (await api(t, { FIRECRAWL_URL: `http://127.0.0.1:${fc.address().port}` })).crawl({ mode: 'page', start_urls: [s.base + '/js', s.base + '/bad'] });
+    const a = await api(t, { FIRECRAWL_URL: `http://127.0.0.1:${fc.address().port}` });
+    assert.deepEqual((await a.health()).firecrawl_renders, { last_success: null, last_failure: null, last_failure_outcome: null });
+    const out = await a.crawl({ mode: 'page', start_urls: [s.base + '/js', s.base + '/bad'] });
     const js = out.records.find(r => r.url.endsWith('/js')); assert.deepEqual([js.fetched_via, js.text.startsWith('word word'), out.firecrawl.failures], ['firecrawl', true, [{ url: s.base + '/bad', outcome: 'http_500' }]]);
+    const { last_success, last_failure, last_failure_outcome } = (await a.health()).firecrawl_renders; assert.ok(Date.parse(last_success) && Date.parse(last_failure)); assert.equal(last_failure_outcome, 'http_500');
+    assert.ok(!('firecrawl_renders' in await (await api(t)).health()));
   });
 
   test('errors keep their meaning, and answer_seconds is checked', async t => {
