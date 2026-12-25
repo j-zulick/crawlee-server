@@ -97,7 +97,7 @@ test('a site that refuses, has no name or never answers fails as before, and is 
   const quiet = net.createServer(s => s.on('error', () => {})).listen(0, '127.0.0.1'); await once(quiet, 'listening'); t.after(() => quiet.close());
   policy.connect = ({ host }) => net.connect(host === 'down.test' ? port : quiet.address().port, '127.0.0.1');
   const client = releasableClient(new LimitedClient(2000), new AddressGuard(policy)); t.after(() => client.release());
-  for (const host of ['down.test', 'nowhere.test']) await assert.rejects(client.sendRequest(new Request(`http://${host}/`)), e => !(e instanceof UrlRefused) && e.name === 'ConnectError' && e.message.includes(host === 'down.test' ? 'ECONNREFUSED' : 'dns_failed'));
+  for (const host of ['down.test', 'nowhere.test']) await assert.rejects(client.sendRequest(new Request(`http://${host}/`)), e => !(e instanceof UrlRefused) && e.name === 'ConnectError' && e.message.includes(host === 'down.test' ? 'connection refused' : 'dns_failed'));
   await assert.rejects(client.sendRequest(new Request('http://silent.test/'), { timeoutMillis: 200 }), { name: 'TimeoutError' });
 });
 
@@ -124,6 +124,20 @@ for (const [how, whole] of [['resetAndDestroy', false], ['end', true]]) test(`a 
   }); }).listen(0, '127.0.0.1'); await once(site, 'listening'); t.after(() => site.close());
   const r = await crawl(crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }), { mode: 'page', start_urls: [`http://127.0.0.1:${site.address().port}/`] });
   assert.deepEqual([r.records.length, r.failures.length], whole ? [1, 0] : [0, 1]);
+});
+
+test('a page of 5 MB without a length arrives whole, also when it is read slowly', async t => {
+  const body = 'x'.repeat(5_000_000); const site = net.createServer(s => { s.on('error', () => {}); s.once('data', () => s.end(`HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n${body}`)); }).listen(0, '127.0.0.1'); await once(site, 'listening'); t.after(() => site.close());
+  const client = releasableClient(undefined, new AddressGuard(crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }))); t.after(() => client.release());
+  const response = await client.sendRequest(new Request(`http://127.0.0.1:${site.address().port}/`)); let size = 0;
+  for await (const chunk of response.body) { size += chunk.length; if (size < 1_000_000) await new Promise(r => setTimeout(r, 20)); }
+  assert.equal(size, body.length);
+});
+
+test('a site that refuses the connection is a plain failure of its page', async t => {
+  const gone = net.createServer().listen(0, '127.0.0.1'); await once(gone, 'listening'); const { port } = gone.address(); gone.close(); await once(gone, 'close');
+  const r = await crawl(crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }), { mode: 'page', start_urls: [`http://127.0.0.1:${port}/`] });
+  assert.equal(r.failures.length, 1); assert.match(r.failures[0].error, /^Failed to connect to the server: connection refused/);
 });
 
 test('an IPv6 address that is refused only at the connection is called refused', async t => {

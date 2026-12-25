@@ -9,6 +9,9 @@ import { checkUrl, UrlRefused } from './ssrf.mjs';
 
 const REPLY = code => Buffer.from([5, code, 0, 1, 0, 0, 0, 0, 0, 0]);
 const NOT_ALLOWED = 2, UNREACHABLE = 4, REFUSED = 5;
+// In words: Crawlee takes the code of a refused connection in a message for a fault of its own session, and adds text to it.
+const WORDS = { ECONNREFUSED: 'connection refused', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', ENETUNREACH: 'network unreachable' };
+const remember = (list, entry) => { list.push(entry); if (list.length > 200) list.shift(); };
 const HANDSHAKE_MS = 10_000;
 const ADDRESS_MS = 2500;   // per address of a site that has several; the 250 ms of Node gives up on a far one
 
@@ -48,19 +51,19 @@ export class AddressGuard {
     if (command !== 1) return client.end(REPLY(7));
 
     const target = `http://${type === 4 ? `[${host}]` : host}:${port}/`; const name = URL.canParse(target) ? new URL(target).hostname : host;
-    const missed = reason => this.failed.push({ host: name, reason, at: Date.now() });
+    const missed = reason => remember(this.failed, { host: name, reason, at: Date.now() });
     let addresses = null;
     try {
       await checkUrl(target, this.policy, async (...args) => (addresses = await (this.policy.resolver ?? lookup)(...args)));
     } catch (e) {
       const reason = e instanceof UrlRefused ? e.reason : 'invalid_url';
       if (reason === 'dns_failed') { missed(reason); return client.end(REPLY(UNREACHABLE)); }
-      this.refused.push({ host: name, reason, at: Date.now() }); return client.end(REPLY(NOT_ALLOWED));
+      remember(this.refused, { host: name, reason, at: Date.now() }); return client.end(REPLY(NOT_ALLOWED));
     }
     // The addresses just checked, and no others. A host of CRAWL_ALLOW_PRIVATE_HOSTS is not looked up by the check.
     const checked = addresses && { lookup: (_name, options, done) => (options.all ? done(null, addresses) : done(null, addresses[0].address, addresses[0].family)) };
     const site = (this.policy.connect ?? net.connect)({ host, port, autoSelectFamilyAttemptTimeout: ADDRESS_MS, ...checked }); this.#keep(site); site.setNoDelay(true);
-    let through = false; site.once('error', e => through || missed(e.code ?? 'no connection'));
+    let through = false; site.once('error', e => through || missed(WORDS[e.code] ?? 'no connection'));
     site.once('connect', () => { through = true; client.setTimeout(0); client.write(REPLY(0)); client.pipe(site); site.pipe(client); });
     // A connection that broke must not look like one that ended: a page without a length would then pass for whole.
     site.once('close', broken => (!through ? client.end(REPLY(REFUSED)) : broken ? client.resetAndDestroy() : client.destroySoon())); client.once('close', () => site.destroy());
