@@ -24,6 +24,7 @@ npm run check                             # syntax check of src/*.mjs, then the 
 | `captures.security.test.mjs` | Tamper (edited, truncated, deleted, swapped bodies; edited metadata), cross-client ownership, 401s, path traversal, no page content in logs or `/healthz` |
 | `browser.test.mjs` | Browser mode: settings, validation, device descriptors, address-guard decisions, the guard proxy (private hosts, ports, rebinding DNS, a real 403) (always run); device views, JavaScript-only listings, private redirect/subresource/WebSocket blocking and browser captures (need Chromium, skipped without it) |
 | `jobs.test.mjs` | Durable jobs: the real server killed and restarted in the middle of a job, damaged journals, limits across restarts, ownership, caps, off by default |
+| `address-guard.test.mjs` | Plain HTTP mode connects only to an address that was checked: a name whose answer turns private at any lookup, one lookup per connection, unchanged requests, TLS, a proxy setting |
 | `stop-anywhere.test.mjs` | A crawl that ends at each stage (sitemap, map, robots.txt, page, Firecrawl render) because the server stops, its process is killed, its answer is due or its caller leaves; addresses in `not_tried` |
 | `hostile-pages.test.mjs` | 52 hostile page shapes (very deep, very wide, repeated containers, huge attributes): `/healthz` stays under a second, the crawl answers in time, the pages beside it are returned |
 | `dockerfile.test.mjs` | A failing test fails the image build: the exit code of the test steps in the `Dockerfile` (run with stubs, no Docker) |

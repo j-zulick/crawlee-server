@@ -50,7 +50,10 @@ try {
     used = 0; const out = await crawl(render, ['/1', '/bomb', '/2']); say(`1 GB page, render ${render}:`, out);
     const killed = Number(/^oom_kill (\d+)$/m.exec(read('memory.events'))?.[1]); console.log('  container memory at most', mb(used), 'of', mb(2 * GB), '- processes killed for memory:', killed, '- restarts, start, killed:', begun());
     assert.equal(out.code, 200); assert.deepEqual([paths(out.records).filter(p => p !== '/bomb'), begun()], [['/1', '/2'], first]);
-    assert.ok([...paths(out.records), ...paths(out.failures)].includes('/bomb'), 'the page is named'); assert.ok(used > 0 && used < 2 * GB); assert.equal(killed, 0, 'the limit was reached');
+    assert.ok([...paths(out.records), ...paths(out.failures)].includes('/bomb'), 'the page is named');
+    // The page was really read: refused at its size limit over HTTP, unpacked in memory by the browser.
+    if (render === 'never') assert.ok(out.failures.some(f => f.error === 'page_too_large')); else assert.ok(used > GB, 'the browser unpacked the page');
+    assert.equal(killed, 0, 'the limit was reached');
     const next = await crawl(render, ['/3']); say('  next crawl:', next); assert.deepEqual([next.status, paths(next.records)], ['ok', ['/3']]);
   }
 

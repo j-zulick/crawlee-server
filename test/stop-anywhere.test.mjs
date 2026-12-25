@@ -5,6 +5,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -102,6 +103,29 @@ describe('a crawl whose process is killed', { skip: !linux && 'reads /proc' }, (
     await until(() => !mine().length, 'its process is gone'); await until(() => !browsers(), 'no browser stays');
   });
 
+  // Killed, not stopped: a new process reads what is left. The page that was being read when it was killed is tried again.
+  for (const render of ['never', ...(haveBrowser ? ['browser'] : [])]) test(`killed after its first page, render ${render}`, async t => {
+    const w = await world(t, ['/hang']); const answer = w.crawl({ mode: 'page', render, concurrency: 1, answer_seconds: 40, start_urls: [w.base + '/1', w.base + '/hang'] });
+    await until(() => w.asked.includes('/hang'), 'the second page is being read'); w.silent.length = 0; process.kill(mine()[0], 'SIGKILL'); const out = await answer;
+    assert.deepEqual([out.code, out.status, out.records?.map(x => x.url), w.asked.filter(x => x === '/1').length], [200, 'ok', [w.base + '/1', w.base + '/hang'], 1]);
+    if (render === 'browser') assert.match(out.browser.user_agent, /Chrome/);
+    await until(() => !mine().length, 'its process is gone'); await until(() => !browsers(), 'no browser stays');
+  });
+
+  for (const render of ['never', ...(haveBrowser ? ['browser'] : [])]) test(`killed before its first page, it gets one more try, render ${render}`, async t => {
+    const w = await world(t, ['/sitemap']); const answer = w.crawl({ mode: 'sitemap', render, answer_seconds: 40, start_urls: [w.base + '/1'] });
+    await until(() => w.asked.includes('/sitemap.xml'), 'the sitemap is asked for'); w.silent.length = 0; process.kill(mine()[0], 'SIGKILL'); const out = await answer;
+    assert.deepEqual([out.code, out.records?.map(x => x.url), out.not_tried], [200, [w.base + '/1'], []]);
+  });
+
+  test('a stopped browser crawl names the links that were waiting, and the browser that read its pages', { skip: !haveBrowser && 'no Chromium' }, async t => {
+    const base = await listen(t, (q, r) => { if (q.url === '/hang') return; if (/^\/(robots|sitemap)/.test(q.url)) { r.statusCode = 404; return r.end(); } r.setHeader('content-type', 'text/html'); r.end(ok + (q.url === '/' ? '<a href="/hang">x</a><a href="/Two/?b=2">x</a><a href="/three">x</a>' : '')); });
+    const w = await world(t, []); const answer = w.crawl({ mode: 'crawl', render: 'browser', concurrency: 1, answer_seconds: 60, start_urls: [base + '/'] }); let out; answer.then(o => { out = o; });
+    await delay(300); await until(() => mine().length && browsers(), 'the browser runs'); await delay(4000); assert.ok(!out); await w.srv.stop(); out = await answer;
+    assert.deepEqual([out.code, out.status, out.records[0]?.url], [200, 'partial', base + '/']); assert.match(out.browser.user_agent, /Chrome/);
+    const all = named(out); for (const p of ['/', '/hang', '/Two/?b=2', '/three']) assert.ok(all.includes(base + p), `${p} in ${all}`);
+  });
+
   test('its process does not get what the server alone needs to know', async t => {
     process.env.CRAWL_TOKEN_FILE = '/nowhere/token'; process.env.FIRECRAWL_API_KEY = 'made-up'; t.after(() => { delete process.env.CRAWL_TOKEN_FILE; delete process.env.FIRECRAWL_API_KEY; });
     const w = await begin(t, stages['while a page is fetched']); const env = readFileSync(`/proc/${mine()[0]}/environ`, 'utf8'); w.left.abort();
@@ -122,22 +146,29 @@ for (const render of ['never', ...(haveBrowser ? ['browser'] : [])]) test(`a job
 });
 
 test('a job whose crawl fails while the server stops is not failed', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'stop-')); t.after(() => rmSync(dir, { recursive: true, force: true })); let begun;
+  const dir = mkdtempSync(join(tmpdir(), 'stop-')); t.after(() => rmSync(dir, { recursive: true, force: true })); let begun; const logged = t.mock.method(console, 'error', () => {});
   const srv = createServer({ env: { CRAWL_TOKEN: TOKEN, CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', CRAWL_JOBS_DIR: dir }, crawl: (_b, _p, { signal }) => { begun = true; return new Promise((_, reject) => signal.addEventListener('abort', () => reject(Error('made up')))); } }).listen(0, '127.0.0.1');
   await once(srv, 'listening'); const r = await fetch(`http://127.0.0.1:${srv.address().port}/v1/jobs`, { method: 'POST', headers: auth, body: JSON.stringify({ mode: 'page', start_urls: ['http://127.0.0.1/'] }) }); assert.equal(r.status, 202);
   await until(() => begun, 'the job runs'); await srv.stop(); await delay(300); assert.deepEqual(readdirSync(dir).filter(f => f.endsWith('.result.json')), []);
+  assert.ok(logged.mock.calls.some(c => c.arguments[0] === 'job_error_while_stopping' && /made up/.test(c.arguments[2])), 'the error is in the log');
 });
 
 test('a search pattern that takes for ever ends its own crawl, not the server', async t => {
   let base; base = await listen(t, (q, r) => { if (q.url === '/robots.txt') { r.statusCode = 404; return r.end(); } r.setHeader('content-type', 'text/xml'); r.end(`<urlset><url><loc>${base}/${'a'.repeat(1500)}</loc></url></urlset>`); });
   const w = await world(t, []); let worst = 0; let on = true; let due = Date.now();
   const poll = (async () => { while (on) { const from = due; await w.health(); worst = Math.max(worst, Date.now() - from); due = Date.now() + 50; await delay(50); } })();
-  const from = Date.now(); const out = await w.crawl({ mode: 'sitemap', answer_seconds: 40, include_patterns: ['**a**a**a**a**b'], start_urls: [base + '/'] }); on = false; await poll;
+  const logged = t.mock.method(console, 'error'); const from = Date.now(); const out = await w.crawl({ mode: 'sitemap', answer_seconds: 40, include_patterns: ['**a**a**a**a**b'], start_urls: [base + '/'] }); on = false; await poll;
   whole(out, base + '/'); assert.equal(out.stats.stopped, 'stalled'); assert.ok(Date.now() - from < 30_000); assert.ok(worst < 1000, `/healthz took ${worst} ms`);
   assert.ok(out.limitations.some(l => /list of pages/.test(l)));
+  assert.equal(logged.mock.calls.filter(c => c.arguments[0] === 'crawl_stopped').length, 1, 'it is not tried again, because it would hang again');
 });
 
 describe('the report of a crawl that was stopped', () => {
+  test('is made also when Firecrawl was taken away after pages had met its limit', async () => {
+    const line = { key: 'http://127.0.0.1/a', links: [], fx: [['add', 'firecrawl', 'budget_skips', 1]], t: 1, r: 1 };
+    const out = await runCrawl({ mode: 'page', start_urls: ['http://127.0.0.1/a'] }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }), { journal: { crawlId: 'x', lines: [{ seeds: ['http://127.0.0.1/a'], fx: [], t: 0, r: 0 }, line], replace: async () => {}, append: async () => {} }, report: { stopped: 'server_stopping', open: new Map() } });
+    assert.ok(out.limitations.some(l => /1 page\(s\) were not rendered because the limit of renders per crawl was reached/.test(l)), out.limitations.join());
+  });
   const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: 'http://127.0.0.1:1' });
   const fail = async () => assert.fail('nothing may be read for a report');
   for (const mode of ['page', 'crawl', 'sitemap', 'map']) test(`is made without reading anything, mode ${mode}`, async () => {
@@ -171,4 +202,18 @@ test('a page without a <body> tag has the same text through Firecrawl as over HT
   const read = async (render, firecrawlFetcher) => (await runCrawl({ mode: 'page', render, start_urls: [base + '/'] }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: 'http://127.0.0.1:1' }), { firecrawlFetcher })).records[0];
   const http1 = await read('never'); const fc = await read('always', async () => Response.json({ success: true, data: { rawHtml: bare, metadata: { url: base + '/', statusCode: 200 } } }));
   assert.deepEqual([http1.fetched_via, fc.fetched_via], ['http', 'firecrawl']); assert.ok(http1.text.length > 1000); assert.equal(fc.text, http1.text);
+});
+
+test('a crawl process that is stuck in a computation ends when its server is killed', { skip: !linux && 'reads /proc', timeout: 60_000 }, async t => {
+  // The crawl of the search pattern above, in a server process of its own.
+  let base; const asked = []; base = await listen(t, (q, r) => { asked.push(q.url); if (q.url === '/robots.txt') { r.statusCode = 404; return r.end(); } r.setHeader('content-type', 'text/xml'); r.end(`<urlset><url><loc>${base}/${'a'.repeat(1500)}</loc></url></urlset>`); });
+  const main = `import { createServer } from ${JSON.stringify(new URL('../src/server.mjs', import.meta.url).href)};
+    const s = createServer({ env: { CRAWL_TOKEN: '${TOKEN}', CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', CRAWL_STALL_SECONDS: '60' } }).listen(0, '127.0.0.1', () => console.log(s.address().port));`;
+  const server = spawn(process.execPath, ['--input-type=module', '-e', main], { stdio: ['ignore', 'pipe', 'ignore'] }); t.after(() => server.kill('SIGKILL'));
+  const port = Number(await new Promise(r => server.stdout.once('data', r)));
+  fetch(`http://127.0.0.1:${port}/v1/crawl`, { method: 'POST', headers: auth, body: JSON.stringify({ mode: 'sitemap', render: 'never', include_patterns: ['**a**a**a**a**b'], start_urls: [base + '/'] }) }).catch(() => {});
+  await until(() => asked.includes('/sitemap.xml'), 'the sitemap was read'); await delay(1000);
+  const child = readdirSync('/proc').filter(p => /^\d+$/.test(p) && statOf(p).ppid === server.pid && statOf(p).cmd.includes('crawl-child.mjs')).map(Number); assert.equal(child.length, 1);
+  t.after(() => { try { process.kill(child[0], 'SIGKILL'); } catch {} });
+  server.kill('SIGKILL'); await until(() => !statOf(child[0]).cmd, 'the crawl process ends', 10_000);
 });

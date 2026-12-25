@@ -66,7 +66,8 @@ crawl state touches the disk.
 
 **Fail closed on addresses, fail soft on fetches.** A private, loopback, link-local, metadata or CGNAT address is
 refused at every hop, including the URL Firecrawl reports after rendering and every request the browser makes in
-browser mode. A failed fetch or Firecrawl outage becomes
+browser mode. Plain HTTP requests connect through a small local SOCKS5 server (`src/address-guard.mjs`), and Chromium through a
+local proxy: each looks the name up once and connects to the address it checked. A failed fetch or Firecrawl outage becomes
 a listed failure; the crawl still returns what it has.
 
 **Bounded by default.** 300 pages, 5 concurrent, 150 s and one crawl at a time per instance (2 queued, then 429).
