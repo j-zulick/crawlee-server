@@ -630,12 +630,13 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     maxRequestRetries: 1,
     requestHandlerTimeoutSecs: handlerSecs + 10,
     navigationTimeoutSecs: 20,
-    httpClient: crawlHttpClient(policy, httpClient),
+    httpClient: crawlHttpClient(looking, httpClient),
     respectRobotsTxtFile: policy.respectRobots,
     ...(policy.proxyUrl ? { proxyConfiguration: new ProxyConfiguration({ proxyUrls: [policy.proxyUrl] }) } : {}),
     onSkippedRequest,
     additionalMimeTypes: ['application/xhtml+xml'],
     preNavigationHooks: [async ({ request }) => {
+      request.userData.triedAt = Date.now();
       await checkUrl(request.url, looking);
       request.headers['user-agent'] = policy.userAgent;
     }],
@@ -683,7 +684,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     errorHandler: retryLater,
     failedRequestHandler: perPage(async ({ request }, error) => {
       let reason = error instanceof UrlRefused ? error.reason : String(error?.message || error).slice(0, 160);
-      if (reason === 'Navigation timed out after 20 seconds.' && [...lookups].some(l => l.host === new URL(request.url).hostname && Date.now() - l.since > 1000)) reason = 'Navigation timed out after 20 seconds: the name lookup took too long';
+      if (reason === 'Navigation timed out after 20 seconds.' && [...lookups].some(l => l.host === new URL(request.url).hostname && l.since >= request.userData.triedAt && Date.now() - l.since > 1000)) reason = 'Navigation timed out after 20 seconds: the name lookup took too long';
       // Plain HTTP failed (blocked, 403, timeout): try the same URL through Firecrawl before giving up.
       // An error in here would end the whole crawl. HTML that Firecrawl returned but that can't be read (nested too deeply, for
       // example) fails only this page.
