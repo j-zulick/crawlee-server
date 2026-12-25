@@ -5,7 +5,8 @@
 - Fix: when Firecrawl returns a page that can't be read, for example one nested thousands of levels deep, only that page is
   listed in `failures`. Before, the whole crawl ended in an error and its other pages were lost.
 - Fix: `firecrawl.http_failures_recovered` counts a page only when it was read, and once.
-- Error messages in the server log are quoted, so a line break in a request can't start a line of its own.
+- The messages of `crawl_error`, `job_error` and `firecrawl_page_unreadable` in the server log are quoted, so a line break in one
+  can't start a line of its own.
 - Fix (`/v1/jobs`): `progress.pages_done` counts a page once. Since 2.5.8 a page that robots.txt refuses or that
   redirects to another host could count twice.
 
