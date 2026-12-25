@@ -13,7 +13,7 @@ const NOT_ALLOWED = 2, UNREACHABLE = 4, REFUSED = 5;
 const WORDS = { ECONNREFUSED: 'connection refused', ECONNRESET: 'connection reset', ETIMEDOUT: 'connection timed out', EHOSTUNREACH: 'host unreachable', ENETUNREACH: 'network unreachable' };
 const remember = (list, entry) => { list.push(entry); if (list.length > 200) list.shift(); };
 const HANDSHAKE_MS = 10_000;
-const LOOKUP_MS = 20_000;   // a name server that is down costs 5 to 10 s before the next one is asked
+const LOOKUP_MS = 15_000;   // a name server that is down costs 5 to 10 s before the next one is asked; a page gives up after 20 s
 const ADDRESS_MS = 2500;   // per address of a site that has several; the 250 ms of Node gives up on a far one
 
 export class AddressGuard {
@@ -54,7 +54,7 @@ export class AddressGuard {
     const target = `http://${type === 4 ? `[${host}]` : host}:${port}/`; const name = URL.canParse(target) ? new URL(target).hostname : host;
     const missed = reason => remember(this.failed, { host: name, reason, at: Date.now() });
     client.setTimeout(0);   // from here on the lookup has its own limit, and the connection has that of the client
-    let addresses = null; let late; const limit = new Promise((_, no) => { late = setTimeout(() => no(new UrlRefused('late')), this.policy.lookupMs ?? LOOKUP_MS); });
+    let addresses = null; let late; const limit = new Promise((_, no) => { late = setTimeout(() => no(new UrlRefused('late')), this.policy.lookupMs ?? LOOKUP_MS); client.once('close', () => clearTimeout(late)); });
     try {
       await Promise.race([limit, checkUrl(target, this.policy, async (...args) => (addresses = await (this.policy.resolver ?? lookup)(...args)))]);
     } catch (e) {

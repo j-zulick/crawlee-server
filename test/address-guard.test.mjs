@@ -115,6 +115,15 @@ test('a name lookup that takes too long is named as the reason, and a slow one t
   await new Promise(r => setTimeout(r, 800)); assert.ok(!connected.some(c => c.host === 'later.test'));
 });
 
+test('a page whose name lookup never answers says so, before the page runs out of its own time', { timeout: 90_000 }, async t => {
+  const { policy } = await setUp(t, { answers: { 'stuck.test': [PUBLIC] } }); const own = policy.resolver; let asked = false;
+  // The check before the request and robots.txt get an answer; the lookup for the connection of the page gets none.
+  policy.resolver = (...args) => (asked && new Error().stack.includes('address-guard.mjs') ? new Promise(() => {}) : own(...args));
+  const connect = policy.connect; policy.connect = o => { asked = true; return connect(o); };
+  const r = await crawl(policy, { mode: 'page', start_urls: ['http://stuck.test/'] });
+  assert.deepEqual(r.failures.map(f => f.error), ['Failed to connect to the server: the name lookup took too long']);
+});
+
 test('a proxy set with CRAWL_PROXY_URL is used instead of the guard', async t => {
   let asked = 0; const proxy = http.createServer((req, res) => { asked++; res.end('from the proxy'); }).listen(0, '127.0.0.1'); await once(proxy, 'listening'); t.after(() => { proxy.closeAllConnections(); proxy.close(); });
   const guard = new AddressGuard(crawlPolicy({})); guard.start = () => { throw new Error('guard used'); };
