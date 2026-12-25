@@ -101,6 +101,20 @@ test('a site that refuses, has no name or never answers fails as before, and is 
   await assert.rejects(client.sendRequest(new Request('http://silent.test/'), { timeoutMillis: 200 }), { name: 'TimeoutError' });
 });
 
+test('a name lookup that takes too long is named as the reason, and a slow one that answers is waited for', { timeout: 60_000 }, async t => {
+  const { policy, connected } = await setUp(t, { answers: { 'slow.test': [PUBLIC], 'later.test': [PUBLIC] } }); const own = policy.resolver;
+  policy.resolver = (host, ...more) => host === 'stuck.test' ? new Promise(() => {}) : new Promise(r => setTimeout(r, host === 'slow.test' ? 10_500 : 600)).then(() => own(host, ...more));
+  const client = releasableClient(new LimitedClient(30_000), new AddressGuard(policy)); t.after(() => client.release());
+  const [slow] = await Promise.all([
+    client.sendRequest(new Request('http://slow.test/')),
+    assert.rejects(releasableClient(new LimitedClient(30_000), new AddressGuard({ ...policy, lookupMs: 300 })).sendRequest(new Request('http://stuck.test/')), { name: 'ConnectError', message: 'Failed to connect to the server: the name lookup took too long' }),
+  ]);
+  assert.equal(slow.status, 200);
+  // The crawl ends while a name is looked up: nothing is connected to any more.
+  const last = assert.rejects(client.sendRequest(new Request('http://later.test/'))); await new Promise(r => setTimeout(r, 200)); client.release(); await last;
+  await new Promise(r => setTimeout(r, 800)); assert.ok(!connected.some(c => c.host === 'later.test'));
+});
+
 test('a proxy set with CRAWL_PROXY_URL is used instead of the guard', async t => {
   let asked = 0; const proxy = http.createServer((req, res) => { asked++; res.end('from the proxy'); }).listen(0, '127.0.0.1'); await once(proxy, 'listening'); t.after(() => { proxy.closeAllConnections(); proxy.close(); });
   const guard = new AddressGuard(crawlPolicy({})); guard.start = () => { throw new Error('guard used'); };
