@@ -51,8 +51,9 @@ async function due(body, policy, { secs = 17, cleanMs = 4_000, ...opts } = {}) {
   assert.deepEqual(out, before, 'nothing changes after the answer');
   return out;
 }
-// The paths still being read at the end, in the order of their last request.
-const unfinished = (s, paths) => paths.map(p => [p, s.hits.findLastIndex(h => h.url === p)]).filter(([, i]) => i >= 0).sort((a, b) => a[1] - b[1]).map(([p]) => [p, 'not_finished']);
+// Those of `paths` that the site was asked for: still being read at the end. Requests sent together can arrive in any order.
+const unfinished = (s, paths) => paths.filter(p => s.hits.some(h => h.url === p)).map(p => [p, 'not_finished']);
+const sorted = list => list.toSorted((a, b) => (a[0] < b[0] ? -1 : 1));
 const failed = out => out.failures.map(f => [new URL(f.url).pathname, f.error]);
 const exe = process.env.CRAWL_BROWSER_EXECUTABLE;
 const haveBrowser = await chromium.launch({ headless: true, ...(exe ? { executablePath: exe } : {}) }).then(b => b.close().then(() => true), () => false);
@@ -77,7 +78,7 @@ describe('answers in time', { concurrency: true }, () => {
     const out = await due({ start_urls: [s.base + '/'], mode: 'crawl', max_pages: 100, concurrency: 5 }, crawlPolicy(env()), { secs: 24 });
     const slow = unfinished(s, ['/slow/1', '/slow/2', '/slow/3']); const read = s.hits.filter(h => h.url.startsWith('/gone/')).length;
     assert.ok(slow.length > 0); assert.equal(out.stats.failures, slow.length + read); assert.equal(out.failures.length, Math.min(50, slow.length + read));
-    assert.deepEqual(failed(out).slice(0, slow.length), slow); assert.ok(failed(out).slice(slow.length).every(f => f[1] === 'http_404'));
+    assert.deepEqual(sorted(failed(out).slice(0, slow.length)), slow); assert.ok(failed(out).slice(slow.length).every(f => f[1] === 'http_404'));
     assert.deepEqual([out.stats.pages_fetched, out.records.length, out.status, out.stats.stopped], [1, 1, 'partial', 'time_budget']);
   });
 
@@ -85,7 +86,8 @@ describe('answers in time', { concurrency: true }, () => {
     const s = await site(t, { '/': links(['/flaky', '/slow/1', '/slow/2']) + words, '/slow/*': never, '/flaky': (_q, res, n) => { if (n > 1) return undefined; setTimeout(() => { res.statusCode = 500; res.end('x'); }, 500); return undefined; } });
     const out = await due({ start_urls: [s.base + '/'], mode: 'crawl', concurrency: 5 }, crawlPolicy(env()), { secs: 24 });
     const tried = s.hits.filter(h => h.url === '/flaky').length; assert.ok(tried <= 2);
-    assert.deepEqual(failed(out), unfinished(s, ['/slow/1', '/slow/2', ...(tried === 2 ? ['/flaky'] : [])]));
+    const slow = unfinished(s, ['/slow/1', '/slow/2']);
+    assert.deepEqual([sorted(failed(out).slice(0, slow.length)), failed(out).slice(slow.length)], [slow, tried === 2 ? [['/flaky', 'not_finished']] : []]);
   });
 
   test('A3 a robots.txt that never answers: its page is given up, the others are returned', async t => {
@@ -116,7 +118,7 @@ describe('answers in time', { concurrency: true }, () => {
     const half = (_q, res) => { res.write(`<title>Half</title>${words}`); const i = setInterval(() => res.write(words), 200); res.on('close', () => clearInterval(i)); };
     const s = await site(t, { '/ok': `<title>OK</title>${words}`, '/drip': half, '/stall': (_q, res) => { res.write('<title>'); } });
     const out = await due({ start_urls: ['/drip', '/ok', '/stall'].map(p => s.base + p), mode: 'page', capture }, crawlPolicy(env({ CRAWL_CAPTURE_DIR: tempDir(t) })));
-    assert.deepEqual([failed(out), out.records.length], [[['/drip', 'not_finished'], ['/stall', 'not_finished']], 1]);
+    assert.deepEqual([sorted(failed(out)), out.records.length], [[['/drip', 'not_finished'], ['/stall', 'not_finished']], 1]);
     if (capture) assert.deepEqual([out.capture.stored, out.capture.not_stored], [1, 0]);
   });
 
@@ -142,7 +144,7 @@ describe('answers in time', { concurrency: true }, () => {
     const s = await site(t, { '/ok': '<title>OK</title><p id="x"></p><script>x.textContent="made by script"</script>', '/image': '<title>I</title><img src="/never.png">', '/never.png': never, '/loop': '<title>L</title><script>addEventListener("load",()=>setTimeout(()=>{for(;;);},50))</script>' });
     const policy = crawlPolicy(env({ CRAWL_BROWSER: 'true', CRAWL_BROWSER_SETTLE_MS: '500', CRAWL_BROWSER_MAX_CONCURRENCY: '3', ...(exe ? { CRAWL_BROWSER_EXECUTABLE: exe } : {}) }));
     const out = await due({ start_urls: ['/ok', '/image', '/loop'].map(p => s.base + p), mode: 'page', render: 'browser', concurrency: 3 }, policy, { secs: 25, cleanMs: 8_000 });
-    assert.deepEqual([failed(out), out.records.map(r => r.url)], [unfinished(s, ['/image', '/loop']), [s.base + '/ok']]);
+    assert.deepEqual([sorted(failed(out)), out.records.map(r => r.url)], [unfinished(s, ['/image', '/loop']), [s.base + '/ok']]);
     assert.deepEqual([out.stats.pages_fetched, out.browser.pages_rendered, out.browser.pages_refused], [1, 1, 0]);
     assert.equal(s.open(), 0);
   });
