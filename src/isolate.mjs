@@ -43,6 +43,9 @@ export function isolationPolicy(env = {}) {
   });
 }
 
+// A crawl reads what strangers wrote, so its process gets no secret by name: its settings come with the request.
+const childEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/TOKEN|KEY|SECRET|PASSWORD/i.test(k)));
+
 const revive = e => {
   if (e.name === 'BadRequest') return new BadRequest(e.message);
   if (e.name === 'UrlRefused') return Object.assign(new UrlRefused(e.reason), e.refused && { refused: e.refused });
@@ -55,7 +58,7 @@ export function isolated(limits) {
   // One process. -> { out } | { error } | { why, open }: why it ended early, and the pages it was reading (key -> URL).
   async function attempt(request, { journal, until, signal, onLine, gone, room }) {
     const home = await mkdtemp(join(tmpdir(), 'crawl-'));
-    const child = fork(CHILD, { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'advanced', execArgv: [`--max-old-space-size=${Math.floor(limits.memoryBytes * 0.7 / MB)}`], env: { ...process.env, CRAWL_TOKEN: undefined, TMPDIR: home } });
+    const child = fork(CHILD, { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'advanced', execArgv: [`--max-old-space-size=${Math.floor(limits.memoryBytes * 0.7 / MB)}`], env: { ...childEnv(), TMPDIR: home } });
     const exited = new Promise(r => { child.once('exit', (code, sig) => r({ code, sig })); child.once('error', () => r({ code: null, sig: null })); });
     // What Crawlee prints can hold text from a page, line breaks included. Here one line stays one line.
     let printed = 0;
@@ -105,13 +108,13 @@ export function isolated(limits) {
   return async function crawl(body, policy, { clientId = null, journal = null, answerBy = Infinity, after = () => {}, signal = null } = {}) {
     const started = Date.now(); const crawlId = journal?.crawlId ?? randomUUID(); let lines = [...(journal?.lines ?? [])];
     const until = Number.isFinite(answerBy) ? answerBy - REPORT_MS : started + policy.maxSeconds * 1000 + NO_ANSWER_DUE_MS;
-    const onLine = async (line, all) => { if (all) { lines = all; await journal?.replace(all); } else { lines.push(line); await journal?.append(line); } };
+    const onLine = async (line, all) => { if (all) { lines = all; await journal?.replace(all); } else { lines.push(line); if (line.key) pagesHere++; await journal?.append(line); } };
     const room = { left: MAX_REPORT_BYTES - lines.reduce((n, l) => n + Buffer.byteLength(JSON.stringify(l)), 0) };
-    const cleaned = []; let concurrency;
+    const cleaned = []; let concurrency; let pagesHere = 0;   // pages the present process has finished
     const report = (stopped, open = new Map()) => runCrawl(body, policy, { clientId, journal: { crawlId, lines, replace: async () => {}, append: async () => {} }, report: { stopped, open } });
     try {
       for (let stops = 0, again = 0; ;) {
-        const before = lines.length;
+        pagesHere = 0;
         const r = await attempt({ body: concurrency ? { ...body, concurrency } : body, policy, clientId, answerBy: Number.isFinite(answerBy) ? answerBy : null }, { journal: { crawlId, lines }, until, signal, onLine, room, gone: p => cleaned.push(p) });
         if (r.out) return r.out;
         if (r.error) throw revive(r.error);
@@ -122,7 +125,7 @@ export function isolated(limits) {
         // One page was being read: it is the cause, and is reported. Memory can also have been filled by the pages before it, so
         // when the process had read others, that page gets a process of its own first. With several the next processes read one at a time.
         const suspects = r.open.size;
-        const sure = r.why === 'stalled' || !lines.slice(before).some(l => l.key);
+        const sure = r.why === 'stalled' || !pagesHere;
         if (suspects === 1 && !sure) again++; else stops++;
         if (suspects === 1 && sure) {
           const [[key, url]] = r.open; const last = lines.at(-1);

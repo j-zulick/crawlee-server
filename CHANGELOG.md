@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.7.1 — Dec 2026
+
+- A crawl that is stopped while it still makes its list of pages (mode `sitemap` or `map`) is answered at once, and says that only
+  the start pages are named. The server used to make that list again by itself, without a time limit: a restart cut the caller
+  off, a stopped crawl could keep its place, and a slow search pattern could freeze the server.
+- A browser crawl (`render: "browser"`) that is stopped from outside answers with the pages it has. It gave a 500 and lost them.
+- A job that is cut off by the server's stop goes on after the restart, also when its crawl failed in that moment.
+- `not_tried` and `failures` have each address as the caller, the sitemap or the link gave it, not a tidied form.
+- The process of a crawl no longer gets environment variables whose name says that they hold a secret.
+
 ## 2.7.0 — Dec 2026
 
 - Every crawl runs in a process of its own. A page can no longer freeze, crash or fill the server: a crawl process that is

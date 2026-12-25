@@ -596,9 +596,9 @@ test('a page found first by a longer path still has its links followed up to max
 });
 
 test('a page waits only for pages two levels up, and never holds up the crawl', async t => {
-  // /slow is one click away. The pages two clicks away do not wait for it; /c0, three clicks away, does.
+  // /slow is one click away, and slow enough for a busy machine too. The pages two clicks away do not wait for it; /c0, three clicks away, does.
   const links = { '/': ['/slow', '/a'], '/a': ['/b0', '/b1', '/b2'], '/b0': ['/c0'] }; const order = [];
-  const s = await graphSite(t, links, { '/slow': 1500 }); const journal = memoryJournal([]); const add = journal.append;
+  const s = await graphSite(t, links, { '/slow': 5000 }); const journal = memoryJournal([]); const add = journal.append;
   journal.append = l => { order.push(new URL(l.key ?? s.base).pathname); return add(l); };
   const out = await runCrawl({ start_urls: [s.base + '/'], mode: 'crawl', max_depth: 3, concurrency: 2 }, localPolicy(), { journal });
   assert.equal(out.stats.pages_fetched, 7);

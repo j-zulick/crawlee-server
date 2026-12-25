@@ -41,7 +41,7 @@ COPY src ./src
 # (CRAWL_BROWSER_REQUIRED=1). `&&` before the cleanup: with `;` a failing test would not fail the build.
 COPY test /tmp/test
 RUN if [ "$TESTS" = "all" ] || [ "$BUILDPLATFORM" = "$TARGETPLATFORM" ]; then \
-      cd /app && cp -r /tmp/test ./test && CRAWL_BROWSER_REQUIRED=1 node --test --test-concurrency=1 test/browser.test.mjs test/own-process.test.mjs; \
+      cd /app && cp -r /tmp/test ./test && CRAWL_BROWSER_REQUIRED=1 node --test --test-concurrency=1 test/browser.test.mjs test/own-process.test.mjs test/stop-anywhere.test.mjs; \
     fi && rm -rf /app/test /tmp/test
 RUN mkdir -p /var/lib/crawlee-captures /var/lib/crawlee-jobs && chown node:node /var/lib/crawlee-captures /var/lib/crawlee-jobs
 # HOME=/tmp: Chromium writes its profile and crash files under HOME and /tmp; the root filesystem stays read-only.

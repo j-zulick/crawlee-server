@@ -71,7 +71,9 @@ export function createServer({ env = process.env, crawl = isolated(isolationPoli
   const jobsCfg = jobsPolicy(env);
   const jobs = jobsCfg && new JobRunner(jobsCfg, { acquire: acquireForJob, release, run: async (body, opts) => {
     // A job that the server's stop cuts off has no result: its journal stays, and the next start goes on with it.
-    const out = await crawl(body, policy, { ...opts, signal: stopping.signal }); if (stopping.signal.aborted) throw new JobInterrupted(); return done(out);
+    // That holds for an error too: the next start gets the same error again if the stop did not cause it.
+    const out = await crawl(body, policy, { ...opts, signal: stopping.signal }).catch(e => { if (!stopping.signal.aborted) throw e; });
+    if (stopping.signal.aborted) throw new JobInterrupted(); return done(out);
   } });
 
   const send = (res, code, obj) => { const b = JSON.stringify(obj); res.writeHead(code, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b), 'cache-control': 'no-store' }); res.end(b); };
