@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Fix (`/v1/jobs`): `progress.pages_done` counts a page once. Since 2.5.8 a page that robots.txt refuses or that
+  redirects to another host could count twice.
+
 ## 2.5.8 — Dec 2026
 
 - Fix (`mode: "crawl"`): when a queued page is refused by robots.txt or redirects to another host, a link that the page limit

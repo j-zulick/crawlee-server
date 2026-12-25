@@ -665,3 +665,12 @@ test('a redirect from one start host to another is still followed on pages that 
   check(await runCrawl(body, policy, { firecrawlFetcher, journal: whole }), 'at first');
   for (let n = 1; n <= whole.saved.length; n++) check(await runCrawl(body, policy, { firecrawlFetcher, journal: memoryJournal(whole.saved.slice(0, n)) }), `after a cut at ${n}`);
 });
+
+test('a page with two journal lines counts as one finished page', async t => {
+  const line = { key: 'http://a.test', skipped: true, fx: [], links: [], t: 1, r: 1 }; let go; const gate = new Promise(r => { go = r; });
+  const crawl = async (_b, _p, { journal }) => { for (const l of [{ seeds: ['http://a.test/'], cut: [], fx: [], t: 0, r: 0 }, line, { ...line, links: [['http://a.test/b', 1]] }, { ...line, key: 'http://a.test/b' }]) await journal.append(l); await gate; return { status: 'ok' }; };
+  const { base, ended } = await serve(t, { CRAWL_JOBS_DIR: tempDir(t) }, crawl);
+  const { job_id: id } = await (await fetch(base + '/v1/jobs', { method: 'POST', headers: auth(), body: JSON.stringify(OK) })).json();
+  const progress = await until('the lines', async () => { const j = await (await fetch(`${base}/v1/jobs/${id}`, { headers: auth() })).json(); await delay(200); return j.progress?.pages_done >= 2 && j.progress; });
+  assert.equal(progress.pages_done, 2); go(); assert.equal((await ended(id)).status, 'finished');
+});
