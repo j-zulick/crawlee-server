@@ -90,11 +90,12 @@ describe('hostile pages', { concurrency: 3 }, () => {
 
   test('no shape was dropped from the list', () => assert.equal(Object.keys(SHAPES).length, 52));
 
-  for (const name of Object.keys(SHAPES)) test(name, async t => {
+  for (const name of Object.keys(SHAPES)) test(name, { timeout: 120_000 }, async t => {
     const srv = createServer({ env: { CRAWL_TOKEN: TOKEN, CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', CRAWL_STALL_SECONDS: '8' } }).listen(0, '127.0.0.1');
     await once(srv, 'listening'); t.after(() => { srv.closeAllConnections(); srv.close(); });
     const api = `http://127.0.0.1:${srv.address().port}`, at = p => `${base}/${name}${p}`;
-    let worst = 0, on = true; const poll = (async () => { while (on) { const from = Date.now(); await (await fetch(api + '/healthz')).text(); worst = Math.max(worst, Date.now() - from); await delay(50); } })();
+    // The server runs in this process, so a freeze can begin while the poll waits. It is counted from when the poll was due.
+    let worst = 0, on = true, due = Date.now(); const poll = (async () => { while (on) { const from = due; await (await fetch(api + '/healthz')).text(); worst = Math.max(worst, Date.now() - from); due = Date.now() + 50; await delay(50); } })();
     const from = Date.now();
     const res = await fetch(api + '/v1/crawl', { method: 'POST', headers: { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'page', concurrency: 3, answer_seconds: DUE_SECONDS, start_urls: ['/1', '/bad', '/2', '/3'].map(at) }) });
     const out = await res.json(); const took = Date.now() - from; on = false; await poll;
