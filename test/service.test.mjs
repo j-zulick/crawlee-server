@@ -494,6 +494,7 @@ test('/v1/crawl: a request that waited too long is told busy, one that got its t
   const stuck = await waited; assert.deepEqual(stuck.slice(0, 2), [504, { error: 'crawl_timed_out' }]); assert.ok(stuck[2] > 17_500 && stuck[2] < 19_500);
   assert.deepEqual(await health(), [1, 0], 'a stuck crawl keeps its place until it ends');
   gates.shift()(); await delay(100); assert.deepEqual(await health(), [0, 0]);
+});
 
 test('sitemap mode reads prefixed and CDATA sitemaps, leaves image addresses alone, and counts a sitemap once however it is written', async t => {
   let files = {}; const asked = [];
