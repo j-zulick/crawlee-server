@@ -47,7 +47,8 @@ The body is the same as for `POST /v1/crawl`, and bad requests get the same 400 
 **Problem.** A deploy or crash in the middle of a crawl loses up to `CRAWL_MAX_SECONDS` of work, and the caller only sees
 a dropped connection.
 
-**A journal per job, one line per finished page.** When a page is done, one line is appended and flushed to disk. It holds
+**A journal per job, one line per finished page.** (A page that robots.txt refuses or that redirects to another host can
+have a second line, with the links tried in its place.) When a page is done, one line is appended and flushed to disk. It holds
 what that page added: its record, failures, refusals, counts, the links it queued and those left out for the page limit (at most `max_pages` + 1000 different ones per job, in mode `crawl` with their addresses). After a restart the lines are
 replayed through the same code that applied them the first time, so the report is built the same way. The pages still to do are
 the start URLs and queued links that have no line of their own.

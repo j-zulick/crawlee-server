@@ -612,7 +612,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
           note('add', 'firecrawl', 'fallback_after_http_failure', 1);
           return;
         }
-      } catch (e) { console.error('firecrawl_page_unreadable', JSON.stringify([request.url, String(e?.message || e).slice(0, 160)])); }
+      } catch (e) { console.error('firecrawl_page_unreadable', JSON.stringify(String(e?.message || e).slice(0, 160))); }
       note('failure', { url: request.url, error: reason });
     }),
   });
