@@ -10,9 +10,10 @@ Design notes: the service is meant to sit on localhost or a private network behi
 checked before every request, after every redirect and after Firecrawl rendering. The Firecrawl key is read from a
 file and never returned.
 
-Known limit of plain HTTP mode: the guard looks a name up before each request, and the HTTP client looks it up again to connect.
-A name server that changes its answer in between could lead one request to a private address. Browser mode has no such gap. An
-egress firewall on the host closes it for both; run one where private services listen without a login.
+Since 2.7.2 plain HTTP mode connects through a small guard server inside the crawl's process, which looks a name up once, checks the
+addresses and connects to one of those, as browser mode has done since 2.3.1. A name server that changes its answer in between
+cannot lead a request to a private address. With `CRAWL_PROXY_URL` set, that proxy looks the names up itself. An egress firewall on the
+host remains the outer layer; run one where private services listen without a login.
 
 Since 2.7.0 every crawl runs in a child process with limits on time and memory, so that a hostile page can end at most its own
 crawl's process. The child gets the crawl settings over a private channel, not in its arguments, and not the server token.
