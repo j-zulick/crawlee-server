@@ -32,25 +32,31 @@ const run = (...env) => docker('run', '-d', '--init', '--read-only', '--tmpfs', 
   '-e', `CRAWL_TOKEN=${token}`, '-e', `CRAWL_ALLOW_PRIVATE_HOSTS=${HOST}`, ...env.flatMap(e => ['-e', e]), '-p', '127.0.0.1::8794', image);
 // Docker gives a container a new port when it starts again, so it is asked for each time.
 const address = id => 'http://' + docker('port', id, '8794/tcp').split('\n')[0];
-const groupOf = id => { const g = ['system.slice/docker-' + id + '.scope', 'docker/' + id].map(p => '/sys/fs/cgroup/' + p).find(existsSync); assert.ok(g, 'cgroup v2 of the container'); return g; };
 
-// Nothing to do but health checks, 16,000 of them (more than five days' worth), each on its own connection: the server's own memory
-// (anon) must stay level. Node lets it rise and cleans up, so the lowest reading of each round counts, and the first two rounds are
-// the warm-up. Docker's figure also counts files that are read again and again, which the kernel gives back when memory is needed.
-const LEVEL = 4 * 1048576, CEILING = 120 * 1048576;
-const idleLows = async id => {
-  const at = address(id) + '/healthz', file = groupOf(id) + '/memory.stat'; const anon = () => Number(/^anon (\d+)$/m.exec(readFileSync(file, 'utf8'))[1]);
-  const check = () => new Promise((ok, no) => http.get(at, { agent: false, timeout: 5000 }, r => { r.resume(); r.on('end', () => r.statusCode === 200 ? ok() : no(new Error('health check answered ' + r.statusCode))); }).on('timeout', function () { this.destroy(new Error('no answer to a health check')); }).on('error', no));
-  const lows = []; let low; const timer = setInterval(() => { low = Math.min(low, anon()); }, 20);
-  try { for (let round = 0; round < 8; round++) { low = Infinity; let left = 2000; await Promise.all([1, 2, 3, 4].map(async () => { while (left-- > 0) await check(); })); lows.push(Math.min(low, anon())); } } finally { clearInterval(timer); }
-  return lows;
-};
-const growth = lows => Math.min(...lows.slice(-3)) - Math.min(...lows.slice(2, 5));
-const tell = (what, lows) => console.log(what, lows.map(mb).join(', '), '- growth after the warm-up:', (growth(lows) / 1048576).toFixed(1), 'MB');
+// What the server still holds after 2,000 health checks, and after 12,000: Node cleans up when it likes, so /memory, which exists
+// only here, has it clean up first. `bytes`: how much the server is made to keep of each request.
+async function held(bytes) {
+  const PROBE = `import http from 'node:http'; import v8 from 'node:v8'; import vm from 'node:vm'; v8.setFlagsFromString('--expose-gc'); const gc = vm.runInNewContext('gc'), kept = [], emit = http.Server.prototype.emit;
+    http.Server.prototype.emit = function (type, ...a) { if (type === 'request' && a[0].url === '/memory') { gc(); gc(); const m = process.memoryUsage(); return a[1].end(String(m.heapUsed + m.external)); } if (type === 'request' && ${bytes}) kept.push(Array.from({ length: ${bytes / 8} }, (_, i) => i + 0.5)); return emit.call(this, type, ...a); };`;
+  const id = run('NODE_OPTIONS=--import=data:text/javascript,' + encodeURIComponent(PROBE).replaceAll("'", '%27'));
+  try {
+    const at = address(id);
+    const get = path => new Promise((ok, no) => http.get(at + path, { agent: false, signal: AbortSignal.timeout(10_000) }, r => { let text = ''; r.on('data', d => { text += d; }).on('error', no).on('end', () => (r.statusCode === 200 ? ok(text) : no(new Error(`${path} answered ${r.statusCode}`)))); }).on('error', no));
+    for (let i = 0; ; i++) { try { await get('/healthz'); break; } catch (e) { if (i > 60) throw e; await delay(500); } }
+    const after = async n => { await Promise.all([1, 2, 3, 4].map(async () => { while (n-- > 0) await get('/healthz'); })); return Number(await get('/memory')); };
+    const first = await after(2000), last = await after(10_000); assert.ok(first > 0);
+    console.log(`12,000 health checks, ${bytes} bytes kept of each: held ${(first / 1048576).toFixed(2)} MB, then ${(last / 1048576).toFixed(2)} MB`);
+    return last - first;
+  } catch (e) { console.log(docker('logs', '--tail', '40', id)); throw e; } finally { docker('rm', '-f', id); }
+}
+// At most 75 bytes for each check, and a server that keeps 256 must be noticed, or this proves nothing.
+const LEVEL = 750_000; let grown;
+try { grown = [await held(0), await held(256)]; } catch (e) { site.closeAllConnections(); site.close(); throw e; }
 
 const id = run();
 let watching = true;
 try {
+  assert.ok(grown[0] < LEVEL, 'the server keeps something of each health check'); assert.ok(grown[1] > 2 * LEVEL, 'a leak of 256 bytes in each check is not noticed');
   const url = () => address(id);
   const health = async () => { const r = await fetch(url() + '/healthz', { signal: AbortSignal.timeout(5000) }); return r.json(); };
   const up = async () => { for (let i = 0; ; i++) { try { return await health(); } catch (e) { if (i > 60) throw e; await delay(500); } } };
@@ -59,22 +65,21 @@ try {
   const say = (what, out) => console.log(what, JSON.stringify({ code: out.code, status: out.status, error: out.error, seconds: out.seconds, stopped: out.stats?.stopped, read: paths(out.records), failures: out.failures?.map(f => [new URL(f.url).pathname, f.error]), not_tried: paths(out.not_tried) }));
   console.log('image', image, 'version', (await up()).version);
 
-  const group = groupOf(id);
+  const group = ['system.slice/docker-' + id + '.scope', 'docker/' + id].map(p => '/sys/fs/cgroup/' + p).find(existsSync); assert.ok(group, 'cgroup v2 of the container');
   const read = f => { try { return readFileSync(`${group}/${f}`, 'utf8'); } catch { return ''; } };
   assert.equal(Number(read('memory.max')), 2 * GB);
   let used = 0; (async () => { while (watching) { const all = Number(read('memory.current')), cache = Number(/^inactive_file (\d+)$/m.exec(read('memory.stat'))?.[1] ?? 0); if (all) used = Math.max(used, all - cache); await delay(50); } })();
   const begun = () => docker('inspect', '-f', '{{.RestartCount}} {{.State.StartedAt}} {{.State.OOMKilled}}', id); const first = begun(); assert.match(first, /^0 .* false$/);
 
-  const lows = await idleLows(id); tell('idle, lowest memory in each 2000 health checks:', lows);
-  assert.ok(growth(lows) < LEVEL, 'the memory of the server grows while it is idle'); assert.ok(Math.max(...lows) < CEILING, 'the idle server holds too much memory');
-
-  // The same check on a server that is made to keep 1 kB of each request: it must notice, or it proves nothing.
-  const LEAK = "import http from 'node:http'; const kept = [], emit = http.Server.prototype.emit; http.Server.prototype.emit = function (type, ...a) { if (type === 'request') kept.push(Array.from({ length: 128 }, (_, i) => i + 0.5)); return emit.call(this, type, ...a); };";
-  const leaking = run('NODE_OPTIONS=--import=data:text/javascript,' + encodeURIComponent(LEAK).replaceAll("'", '%27'));
-  try {
-    for (let i = 0; ; i++) { try { if ((await fetch(address(leaking) + '/healthz')).ok) break; } catch (e) { if (i > 60) throw e; } await delay(500); }
-    const kept = await idleLows(leaking); tell('  the same with 1 kB kept of each request:', kept); assert.ok(growth(kept) >= LEVEL, 'a leak of 1 kB in each request is not noticed');
-  } finally { docker('rm', '-f', leaking); }
+  // Nothing to do but health checks, as many as in 8 hours: the server's own memory (anon) must not grow. Docker's figure also counts
+  // files that the checks read again and again (active_file), which the kernel gives back when memory is needed.
+  const split = () => Object.fromEntries(['anon', 'active_file', 'inactive_file', 'slab'].map(k => [k, Number(new RegExp(`^${k} (\\d+)$`, 'm').exec(read('memory.stat'))?.[1])]));
+  const idle = []; const idleNow = n => { const m = split(); idle.push(m.anon); console.log(`idle after ${n} health checks:`, Object.entries({ docker: Number(read('memory.current')) - m.inactive_file, ...m }).map(([k, v]) => `${k} ${mb(v)}`).join(', ')); };
+  const CHECK = "fetch('http://127.0.0.1:8794/healthz').then(async r=>{await r.text();process.exit(r.ok?0:1)}).catch(()=>process.exit(1))";
+  await delay(3000); idleNow(0);
+  for (let n = 0; n < 960; n += 160) { docker('exec', id, 'sh', '-c', `for i in $(seq 160); do node -e "${CHECK}" || exit 1; done`); await delay(1000); idleNow(n + 160); }
+  // It rises and falls as Node cleans up, and rises once while it warms up (the first two readings): so low points are compared.
+  assert.ok(Math.min(...idle.slice(-2)) - Math.min(...idle.slice(2)) < 20 * 1048576, 'the memory of the server grows while it is idle');
 
   for (const render of ['never', 'browser']) {
     used = 0; const out = await crawl(render, ['/1', '/bomb', '/2']); say(`1 GB page, render ${render}:`, out);

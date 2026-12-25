@@ -28,7 +28,7 @@ npm run check                             # syntax check of src/*.mjs, then the 
 | `stop-anywhere.test.mjs` | A crawl that ends at each stage (sitemap, map, robots.txt, page, Firecrawl render) because the server stops, its process is killed, its answer is due or its caller leaves; addresses in `not_tried` |
 | `hostile-pages.test.mjs` | 52 hostile page shapes (very deep, very wide, repeated containers, huge attributes): `/healthz` stays under a second, the crawl answers in time, the pages beside it are returned |
 | `dockerfile.test.mjs` | A failing test fails the image build: the exit code of the test steps in the `Dockerfile` (run with stubs, no Docker) |
-| `image-limits.mjs` | Not part of `npm test`, needs Docker: the built browser image with 2 GB of memory keeps its own memory level over 16,000 health checks (and the check notices a server that keeps 1 kB of each), reads a page that unpacks to 1 GB without a restart, and answers its crawl when it is stopped. CI's `docker` job runs it, and the check after each release |
+| `image-limits.mjs` | Not part of `npm test`, needs Docker: the built browser image with 2 GB of memory keeps its own memory level while idle and nothing of 12,000 health checks (a server made to keep 256 bytes of each is noticed), reads a page that unpacks to 1 GB without a restart, and answers its crawl when it is stopped. CI's `docker` job runs it, and the check after each release |
 | `fixture-site.mjs` | Helper, not a test: the local site the crawls run against |
 
 ## Browser tests
