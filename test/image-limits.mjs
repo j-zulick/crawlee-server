@@ -27,13 +27,37 @@ const site = http.createServer((q, r) => {
   r.setHeader('content-type', 'text/html'); if (q.url.startsWith('/bomb')) { r.setHeader('content-encoding', 'gzip'); return r.end(bomb); } r.end(ok);
 }).listen(0, '0.0.0.0'); await once(site, 'listening'); const base = `http://${HOST}:${site.address().port}`;
 
-const id = docker('run', '-d', '--init', '--read-only', '--tmpfs', '/tmp:size=512m', '--shm-size', '1g', '--memory', '2g', '--memory-swap', '2g', '--cpus', '2', '--pids-limit', '512',
+const run = (...env) => docker('run', '-d', '--init', '--read-only', '--tmpfs', '/tmp:size=512m', '--shm-size', '1g', '--memory', '2g', '--memory-swap', '2g', '--cpus', '2', '--pids-limit', '512',
   '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--restart', 'unless-stopped', '--stop-timeout', '15', '--add-host', `${HOST}:host-gateway`,
-  '-e', `CRAWL_TOKEN=${token}`, '-e', `CRAWL_ALLOW_PRIVATE_HOSTS=${HOST}`, '-p', '127.0.0.1::8794', image);
+  '-e', `CRAWL_TOKEN=${token}`, '-e', `CRAWL_ALLOW_PRIVATE_HOSTS=${HOST}`, ...env.flatMap(e => ['-e', e]), '-p', '127.0.0.1::8794', image);
+// Docker gives a container a new port when it starts again, so it is asked for each time.
+const address = id => 'http://' + docker('port', id, '8794/tcp').split('\n')[0];
+
+// What the server still holds after 2,000 health checks, and after 12,000: Node cleans up when it likes, so /memory, which exists
+// only here, has it clean up first. `bytes`: how much the server is made to keep of each request.
+async function held(bytes) {
+  const PROBE = `import http from 'node:http'; import v8 from 'node:v8'; import vm from 'node:vm'; v8.setFlagsFromString('--expose-gc'); const gc = vm.runInNewContext('gc'), kept = [], emit = http.Server.prototype.emit;
+    http.Server.prototype.emit = function (type, ...a) { if (type === 'request' && a[0].url === '/memory') { gc(); gc(); const m = process.memoryUsage(); return a[1].end(String(m.heapUsed + m.external)); } if (type === 'request' && ${bytes}) kept.push(Array.from({ length: ${bytes / 8} }, (_, i) => i + 0.5)); return emit.call(this, type, ...a); };`;
+  const id = run('NODE_OPTIONS=--import=data:text/javascript,' + encodeURIComponent(PROBE).replaceAll("'", '%27'));
+  try {
+    const at = address(id);
+    const get = path => new Promise((ok, no) => http.get(at + path, { agent: false, signal: AbortSignal.timeout(10_000) }, r => { let text = ''; r.on('data', d => { text += d; }).on('error', no).on('end', () => (r.statusCode === 200 ? ok(text) : no(new Error(`${path} answered ${r.statusCode}`)))); }).on('error', no));
+    for (let i = 0; ; i++) { try { await get('/healthz'); break; } catch (e) { if (i > 60) throw e; await delay(500); } }
+    const after = async n => { await Promise.all([1, 2, 3, 4].map(async () => { while (n-- > 0) await get('/healthz'); })); return Number(await get('/memory')); };
+    const first = await after(2000), last = await after(10_000); assert.ok(first > 0);
+    console.log(`12,000 health checks, ${bytes} bytes kept of each: held ${(first / 1048576).toFixed(2)} MB, then ${(last / 1048576).toFixed(2)} MB`);
+    return last - first;
+  } catch (e) { console.log(docker('logs', '--tail', '40', id)); throw e; } finally { docker('rm', '-f', id); }
+}
+// At most 75 bytes for each check, and a server that keeps 256 must be noticed, or this proves nothing.
+const LEVEL = 750_000; let grown;
+try { grown = [await held(0), await held(256)]; } catch (e) { site.closeAllConnections(); site.close(); throw e; }
+
+const id = run();
 let watching = true;
 try {
-  // Docker gives a container a new port when it starts again, so it is asked for each time.
-  const url = () => 'http://' + docker('port', id, '8794/tcp').split('\n')[0];
+  assert.ok(grown[0] < LEVEL, 'the server keeps something of each health check'); assert.ok(grown[1] > 2 * LEVEL, 'a leak of 256 bytes in each check is not noticed');
+  const url = () => address(id);
   const health = async () => { const r = await fetch(url() + '/healthz', { signal: AbortSignal.timeout(5000) }); return r.json(); };
   const up = async () => { for (let i = 0; ; i++) { try { return await health(); } catch (e) { if (i > 60) throw e; await delay(500); } } };
   const crawl = async (render, paths, more) => { const from = Date.now(); const r = await fetch(url() + '/v1/crawl', { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'page', render, start_urls: paths.map(p => base + p), ...more }) }); return { code: r.status, seconds: (Date.now() - from) / 1000, ...(await r.json()) }; };
