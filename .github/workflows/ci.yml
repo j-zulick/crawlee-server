@@ -64,7 +64,10 @@ jobs:
         with: { context: ., push: false, tags: "crawlee-server:ci", cache-from: type=gha, cache-to: "type=gha,mode=max" }
       - name: Build the browser image (runs the browser tests against its Chromium)
         uses: docker/build-push-action@v7
-        with: { context: ., target: browser, push: false, tags: "crawlee-server:ci-browser", cache-from: "type=gha,scope=browser", cache-to: "type=gha,mode=max,scope=browser" }
+        with: { context: ., target: browser, push: false, load: true, tags: "crawlee-server:ci-browser", cache-from: "type=gha,scope=browser", cache-to: "type=gha,mode=max,scope=browser" }
+      - name: The browser image with its 2 GB of memory (a page of 1 GB, a stop during a crawl)
+        timeout-minutes: 10
+        run: node test/image-limits.mjs crawlee-server:ci-browser
 
   # The same images on arm64, so a problem there shows up before a release.
   docker-arm64:
