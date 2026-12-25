@@ -6,6 +6,7 @@ import { ResponseWithUrl } from '@crawlee/http-client';
 import { Request as QueuedRequest, KeyValueStore } from '@crawlee/core';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { lookup } from 'node:dns/promises';
 import { checkUrl, UrlRefused } from './ssrf.mjs';
 import { AddressGuard } from './address-guard.mjs';
 import { load } from 'cheerio';
@@ -510,7 +511,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   let seeds = req.start_urls;
   const keep = u => wanted(u) && isDetail(u); let unlisted = false;
   let mapFellBackToStarts = false; let unreadSitemaps = 0;
-  const httpClient = releasableClient(undefined, new AddressGuard(policy));   // for everything but Firecrawl and the browser's own pages
+  // The names being looked up, so that a page that ran out of time meanwhile can say so. A quick one belongs to another page.
+  const lookups = new Set(); const looking = { ...policy, resolver: async (host, ...more) => { const one = { host, since: Date.now() }; lookups.add(one); try { return await (policy.resolver ?? lookup)(host, ...more); } finally { lookups.delete(one); } } };
+  const httpClient = releasableClient(undefined, new AddressGuard(looking));   // for everything but Firecrawl and the browser's own pages
   fetcher ??= (url, { signal, ...init }) => httpClient.sendRequest(new Request(url, init), { signal });
   const discover = async () => {
     if (req.mode === 'sitemap') {
@@ -633,7 +636,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     onSkippedRequest,
     additionalMimeTypes: ['application/xhtml+xml'],
     preNavigationHooks: [async ({ request }) => {
-      await checkUrl(request.url, policy);
+      await checkUrl(request.url, looking);
       request.headers['user-agent'] = policy.userAgent;
     }],
     postNavigationHooks: store ? [captureResponse(policy.capture.maxBytes)] : [],
@@ -679,7 +682,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     }, handlerSecs),
     errorHandler: retryLater,
     failedRequestHandler: perPage(async ({ request }, error) => {
-      const reason = error instanceof UrlRefused ? error.reason : String(error?.message || error).slice(0, 160);
+      let reason = error instanceof UrlRefused ? error.reason : String(error?.message || error).slice(0, 160);
+      if (reason === 'Navigation timed out after 20 seconds.' && [...lookups].some(l => l.host === new URL(request.url).hostname && Date.now() - l.since > 1000)) reason = 'Navigation timed out after 20 seconds: the name lookup took too long';
       // Plain HTTP failed (blocked, 403, timeout): try the same URL through Firecrawl before giving up.
       // An error in here would end the whole crawl. HTML that Firecrawl returned but that can't be read (nested too deeply, for
       // example) fails only this page.

@@ -115,13 +115,25 @@ test('a name lookup that takes too long is named as the reason, and a slow one t
   await new Promise(r => setTimeout(r, 800)); assert.ok(!connected.some(c => c.host === 'later.test'));
 });
 
-test('a page whose name lookup never answers says so, before the page runs out of its own time', { timeout: 90_000 }, async t => {
-  const { policy } = await setUp(t, { answers: { 'stuck.test': [PUBLIC] } }); const own = policy.resolver; let asked = false;
-  // The check before the request and robots.txt get an answer; the lookup for the connection of the page gets none.
-  policy.resolver = (...args) => (asked && new Error().stack.includes('address-guard.mjs') ? new Promise(() => {}) : own(...args));
-  const connect = policy.connect; policy.connect = o => { asked = true; return connect(o); };
-  const r = await crawl(policy, { mode: 'page', start_urls: ['http://stuck.test/'] });
-  assert.deepEqual(r.failures.map(f => f.error), ['Failed to connect to the server: the name lookup took too long']);
+// A page has 20 seconds in all, for the check of its address, the lookup for its connection, and its answer.
+for (const [what, checkMs, connectionMs, error] of [
+  ['only that of the connection', 0, Infinity, 'Failed to connect to the server: the name lookup took too long'],
+  ['the check before it', Infinity, 0, 'Navigation timed out after 20 seconds: the name lookup took too long'],
+  ['both, together too slow', 12_000, 12_000, 'Navigation timed out after 20 seconds: the name lookup took too long'],
+]) test(`a page that fails because its name is not looked up in time says so: ${what}`, { timeout: 90_000 }, async t => {
+  // Every connection is a new one, so the page needs a lookup of its own. Lookups are slow once robots.txt was asked for.
+  let robots = false; const { policy } = await setUp(t, { answers: { 'slow.test': [PUBLIC] }, page: r => { robots ||= r.url === '/robots.txt'; return { status: r.url === '/robots.txt' ? 404 : 200, headers: { connection: 'close' }, body: '<title>Page</title><p>Words</p>' }; } }); const own = policy.resolver;
+  policy.resolver = async (...args) => { const ms = robots ? (new Error().stack.includes('address-guard.mjs') ? connectionMs : checkMs) : 0; if (ms === Infinity) await new Promise(() => {}); if (ms) await new Promise(r => setTimeout(r, ms)); return own(...args); };
+  const r = await crawl(policy, { mode: 'page', start_urls: ['http://slow.test/'] });
+  assert.deepEqual([r.records.length, r.failures.map(f => f.error)], [0, [error]]);
+});
+
+test('a page that is slow itself is not said to be slow to look up', { timeout: 90_000 }, async t => {
+  const { policy } = await setUp(t, { answers: { 'slow.test': [PUBLIC] } });
+  const quiet = net.createServer(s => s.on('error', () => {})).listen(0, '127.0.0.1'); await once(quiet, 'listening'); t.after(() => quiet.close());
+  policy.respectRobots = false; policy.connect = () => net.connect(quiet.address().port, '127.0.0.1');
+  const r = await crawl(policy, { mode: 'page', start_urls: ['http://slow.test/'] });
+  assert.deepEqual(r.failures.map(f => f.error), ['Navigation timed out after 20 seconds.']);
 });
 
 test('a proxy set with CRAWL_PROXY_URL is used instead of the guard', async t => {
