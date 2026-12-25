@@ -13,6 +13,7 @@ import { KeyValueStore } from '@crawlee/core';
 import { startFixture, makeVin } from './fixture-site.mjs';
 import { runCrawl, crawlPolicy, releasableClient, LimitedClient, validateRequest, BadRequest } from '../src/crawl.mjs';
 import { createServer, memory } from '../src/server.mjs';
+import { storeFor } from '../src/capture.mjs';
 import { checkUrl, isPrivateIp, UrlRefused } from '../src/ssrf.mjs';
 import { parsePrice, parseMileage, vinChecksumValid, extractVehicle, extractGeneric } from '../src/extract.mjs';
 
@@ -400,6 +401,104 @@ test('/healthz shows memory as numbers only', async t => {
   const { memory: m } = await (await fetch(`http://127.0.0.1:${srv.address().port}/healthz`)).json();
   assert.deepEqual(Object.keys(m), ['process_mb', 'heap_mb', 'container_mb', 'limit_mb']);
   for (const v of Object.values(m)) assert.ok(v === null || Number.isInteger(v));
+});
+
+// Pages under /slow answer after `slowMs`; the site map lists what `listed` holds.
+async function slowSite(t, { slowMs = 60_000, listed = [], mapMs = 0 } = {}) {
+  const srv = http.createServer((req, res) => {
+    const say = (ms, body) => { const timer = setTimeout(() => res.end(body), ms); res.on('close', () => clearTimeout(timer)); };
+    if (req.url === '/robots.txt') { res.statusCode = 404; return res.end(); }
+    if (req.url === '/sitemap.xml') return say(mapMs, `<urlset>${listed.map(p => `<loc>http://${req.headers.host}${p}</loc>`).join('')}</urlset>`);
+    res.setHeader('content-type', 'text/html');
+    if (req.url.startsWith('/slow')) return say(slowMs, '<title>Slow</title>');
+    res.end('<title>Home</title><a href="/a">a</a><a href="/slow/1">s</a><a href="/slow/2">s</a>');
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  return { base: `http://127.0.0.1:${srv.address().port}` };
+}
+
+test('a crawl answers in time: pages still being read are given up and listed, the rest is returned', async t => {
+  const site = await slowSite(t); const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' });
+  const answerBy = Date.now() + 17_000; let tail;
+  const out = await runCrawl({ start_urls: [site.base + '/'], mode: 'crawl', max_pages: 20 }, policy, { answerBy, after: p => { tail = p; } });
+  assert.ok(Date.now() < answerBy - 3_000, 'answered with time to spare');
+  assert.equal(out.stats.stopped, 'time_budget'); assert.equal(out.stats.pages_fetched, 2); assert.equal(out.status, 'partial');
+  assert.deepEqual(out.failures, ['/slow/1', '/slow/2'].map(p => ({ url: site.base + p, error: 'not_finished' })));
+  assert.ok(out.limitations.some(l => /2 page\(s\) still being read were given up/.test(l)));
+  const before = structuredClone(out); const from = Date.now(); await tail;
+  assert.ok(Date.now() - from < 3_000, 'cleaned up soon after'); await delay(200);
+  assert.deepEqual(out, before, 'nothing is added after the answer');
+});
+
+test('finding the pages takes at most half of the time, and without a due time nothing is given up', async t => {
+  const site = await slowSite(t, { mapMs: 60_000 }); const quick = await slowSite(t, { slowMs: 3_000, listed: ['/slow/1'] });
+  const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', CRAWL_MAX_SECONDS: '1' }); const from = Date.now();
+  const [out, free] = await Promise.all([
+    runCrawl({ start_urls: [site.base + '/a'], mode: 'sitemap', max_pages: 5 }, policy, { answerBy: from + 19_000 }),
+    runCrawl({ start_urls: [quick.base + '/'], mode: 'sitemap', max_pages: 5 }, policy),
+  ]);
+  assert.deepEqual([out.failures.map(f => f.error), out.stats.pages_fetched], [['sitemap_unavailable'], 1]);
+  assert.deepEqual([free.failures, free.stats.pages_fetched], [[], 1]);
+});
+
+test('finding pages works whatever the milliseconds left', async t => {
+  const site = await slowSite(t, { listed: ['/a'] }); const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: site.base });
+  const firecrawlFetcher = async () => Response.json({ success: true, links: [site.base + '/a'] });
+  for (const mode of ['sitemap', 'map']) for (let i = 0; i < 12; i++) {
+    const out = await runCrawl({ start_urls: [site.base + '/'], mode, render: 'never', max_pages: 3 }, policy, { answerBy: Date.now() + 20_000 + i, firecrawlFetcher });
+    assert.deepEqual([out.failures, out.records.map(r => r.url)], [[], [site.base + '/a']], mode);
+  }
+});
+
+test('a page whose record is ready when the answer is due counts as read, although its capture is not written yet', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cap-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const site = await slowSite(t); const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', CRAWL_CAPTURE_DIR: dir });
+  const store = storeFor(policy.capture); const write = t.mock.method(store, 'write', async () => { await delay(13_000); return { ok: true, meta: { capture_id: 'late' } }; });
+  let tail; const out = await runCrawl({ start_urls: [site.base + '/a'], mode: 'page', capture: true }, policy, { answerBy: Date.now() + 17_000, after: p => { tail = p; } });
+  assert.equal(write.mock.callCount(), 1); assert.deepEqual([out.failures, out.records.length, out.stats.pages_fetched, out.capture.not_stored], [[], 1, 1, 1]);
+  assert.ok(out.limitations.some(l => /1 page\(s\) were still being written when the answer was due/.test(l)));
+  const before = structuredClone(out); await tail; await delay(1_500); assert.deepEqual(out, before);
+});
+
+test('no Firecrawl render starts or goes on after the answer', async t => {
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') { res.statusCode = 404; return res.end(); }
+    res.setHeader('content-type', 'text/html');
+    res.end(req.url === '/' ? '<title>Home</title><p>' + 'words '.repeat(60) + [1, 2, 3, 4, 5].map(i => `<a href="/js/${i}">x</a>`).join('') : '<div id="root"></div><script>1</script>');
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => { srv.closeAllConnections(); srv.close(); });
+  const base = `http://127.0.0.1:${srv.address().port}`; const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: base });
+  let begun = 0; let open = 0;
+  const firecrawlFetcher = (_url, { signal }) => { begun++; open++; return new Promise((_, reject) => signal.addEventListener('abort', () => { open--; reject(signal.reason); }, { once: true })); };
+  let tail; const out = await runCrawl({ start_urls: [base + '/'], mode: 'crawl', concurrency: 5 }, policy, { answerBy: Date.now() + 17_000, after: p => { tail = p; }, firecrawlFetcher });
+  assert.deepEqual([out.stats.pages_fetched, out.failures.map(f => f.error)], [1, Array(5).fill('not_finished')]);
+  await tail; await delay(500); assert.deepEqual([begun, open], [2, 0], 'two places: three pages waited for one');
+});
+
+test('a CRAWL_MAX_SECONDS that worked without CRAWL_ANSWER_SECONDS still does', () => {
+  for (const CRAWL_MAX_SECONDS of ['0', '150', '86400', '200000']) createServer({ env: { CRAWL_TOKEN: 'x'.repeat(32), CRAWL_MAX_SECONDS } });
+  for (const CRAWL_ANSWER_SECONDS of ['15', '86401', 'soon']) assert.throws(() => createServer({ env: { CRAWL_TOKEN: 'x'.repeat(32), CRAWL_ANSWER_SECONDS } }), /CRAWL_ANSWER_SECONDS/);
+});
+
+test('/v1/crawl: a request that waited too long is told busy, one that got its turn answers in time, a stuck crawl ends the wait', async t => {
+  const gates = []; const seen = [];
+  const crawl = async (body, _policy, { answerBy, after }) => { seen.push(answerBy - Date.now()); const hold = new Promise(r => gates.push(r)); if (body.start_urls[0].endsWith('/tail')) { after(hold); return { status: 'ok' }; } await hold; return { status: 'ok' }; };
+  const srv = createServer({ env: { CRAWL_TOKEN: 'x'.repeat(32), CRAWL_ANSWER_SECONDS: '18' }, crawl });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r)); t.after(() => { gates.forEach(g => g()); srv.closeAllConnections(); srv.close(); });
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  const post = async path => { const from = Date.now(); const r = await fetch(url + '/v1/crawl', { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + 'x'.repeat(32) }, body: JSON.stringify({ start_urls: ['https://example.test' + path] }) }); return [r.status, await r.json(), Date.now() - from]; };
+  const health = async () => { const h = await (await fetch(url + '/healthz')).json(); return [h.running, h.queued]; };
+  // Its answer goes out, but the next crawl waits until it is cleaned up.
+  assert.deepEqual((await post('/tail')).slice(0, 2), [200, { status: 'ok' }]); assert.deepEqual(await health(), [1, 0]);
+  const waited = post('/next'); await delay(1_000); assert.deepEqual(await health(), [1, 1]);
+  gates.shift()(); await delay(100); assert.deepEqual(await health(), [1, 0]);
+  assert.ok(seen[1] > 16_000 && seen[1] < 17_100, 'the time in line counts');
+  const late = await post('/late');   // may wait (18 - 15) * 2 / 3 = 2 s
+  assert.deepEqual(late.slice(0, 2), [429, { error: 'busy', retry_after_s: 30 }]); assert.ok(late[2] > 1_800 && late[2] < 3_000);
+  assert.deepEqual(await health(), [1, 0], 'it left the line');
+  const stuck = await waited; assert.deepEqual(stuck.slice(0, 2), [504, { error: 'crawl_timed_out' }]); assert.ok(stuck[2] > 17_500 && stuck[2] < 19_500);
+  assert.deepEqual(await health(), [1, 0], 'a stuck crawl keeps its place until it ends');
+  gates.shift()(); await delay(100); assert.deepEqual(await health(), [0, 0]);
 });
 
 test('sitemap mode reads prefixed and CDATA sitemaps, leaves image addresses alone, and counts a sitemap once however it is written', async t => {

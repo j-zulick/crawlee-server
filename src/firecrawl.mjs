@@ -56,6 +56,7 @@ export class Firecrawl {
   async scrapeHtml(url, { signal } = {}) {
     if (!this.enabled) return { ok: false, outcome: 'not_configured' };
     return this.#slot(async () => {
+      if (signal?.aborted) return { ok: false, outcome: 'cancelled' };   // while it waited for a place
       try {
         const r = await this.#post('/v2/scrape', { url, formats: ['rawHtml'], onlyMainContent: false, maxAge: 0, timeout: this.policy.timeoutMs - 2000 }, signal);
         if (!r.ok) return r;

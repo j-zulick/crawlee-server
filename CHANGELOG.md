@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.6.0 — Dec 2026
+
+- `POST /v1/crawl` answers within a fixed time after the request arrived, waiting in line included: `CRAWL_ANSWER_SECONDS`,
+  by default `CRAWL_MAX_SECONDS` + 15, so 165 seconds. Before, slow pages could hold the answer about 95 seconds beyond
+  the time budget, and time in line came on top, so a caller or proxy with a time limit lost the whole result.
+  - No page is started in the last 15 seconds. Pages still being read 5 seconds before the end are given up and listed under
+    `failures` as `not_finished`; everything read before is returned, with `stats.stopped` = `time_budget`.
+    Firecrawl renders still running or waiting are ended.
+    A page whose record is ready but whose capture is still being written is returned without its capture.
+  - Finding the pages (`mode` `sitemap` or `map`) takes at most half of the time.
+  - A request that waited in line until less than about a third of its crawl time is left gets 429 `busy`.
+  - A crawl that is stuck gets 504 `crawl_timed_out`.
+  - Jobs (`/v1/jobs`) are not limited this way: nobody waits for them.
+
 ## 2.5.9 — Dec 2026
 
 - Fix: when Firecrawl returns a page that can't be read, for example one nested thousands of levels deep, only that page is
