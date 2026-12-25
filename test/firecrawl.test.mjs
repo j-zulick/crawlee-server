@@ -327,3 +327,16 @@ test('stopped is max_pages when the limit left pages out, also when 404 pages us
     assert.equal(all.stats.pages_fetched, 20); assert.equal(all.stats.stopped, null, 'every page was fetched');
   }
 });
+
+test('a page from Firecrawl that cannot be read fails alone; the rest of the crawl comes back', async t => {
+  const ok = '<html><body><h1>Fine</h1><p>Some words.</p></body></html>'; const deep = '<html><body>' + '<div>'.repeat(8000);
+  const site = http.createServer((q, r) => { if (q.url === '/robots.txt') { r.statusCode = 404; return r.end(); } if (q.url === '/blocked') { r.statusCode = 403; return r.end(); } r.setHeader('content-type', 'text/html'); r.end(q.url === '/deep' ? deep : ok); });
+  await new Promise(done => site.listen(0, '127.0.0.1', done)); t.after(() => site.close()); const base = `http://127.0.0.1:${site.address().port}`;
+  const firecrawlFetcher = async (_u, { body }) => { const { url } = JSON.parse(body); return Response.json({ success: true, data: { rawHtml: url.endsWith('/fine') ? ok : deep, metadata: { url, statusCode: 200 } } }); };
+  for (const render of ['auto', 'always']) {
+    const out = await runCrawl({ start_urls: ['/fine', '/deep', '/blocked'].map(p => base + p), mode: 'page', render }, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1', FIRECRAWL_URL: base }), { firecrawlFetcher });
+    assert.deepEqual(out.records.map(r => r.url), [base + '/fine'], render);
+    assert.deepEqual(out.failures.map(f => f.url).sort(), [base + '/blocked', base + '/deep'], render);
+    assert.equal(out.firecrawl.http_failures_recovered, 0, render);
+  }
+});
