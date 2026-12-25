@@ -43,7 +43,8 @@ export function isPrivateIp(ip) {
 export class UrlRefused extends Error { constructor(reason) { super(reason); this.name = 'UrlRefused'; this.reason = reason; } }
 
 // policy: { allowPrivateHosts: Set<string> } — hostnames (e.g. a test fixture) exempt from the IP check.
-export async function checkUrl(raw, policy = {}, resolver = lookup) {
+// policy.resolver replaces the DNS lookup in tests.
+export async function checkUrl(raw, policy = {}, resolver = policy.resolver ?? lookup) {
   let u;
   try { u = new URL(raw); } catch { throw new UrlRefused('invalid_url'); }
   if (!['http:', 'https:'].includes(u.protocol)) throw new UrlRefused('scheme_not_allowed');

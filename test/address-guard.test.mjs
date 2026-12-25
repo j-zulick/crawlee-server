@@ -1,0 +1,121 @@
+// Plain HTTP mode connects only to an address that was checked: the name is looked up once for each connection, by AddressGuard.
+// The names here exist only in the tests: policy.resolver answers for them, and policy.connect leads the connection to the
+// test's own site and writes down which addresses it was given.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import net from 'node:net';
+import { once } from 'node:events';
+import { runCrawl, crawlPolicy, releasableClient, LimitedClient } from '../src/crawl.mjs';
+import { AddressGuard } from '../src/address-guard.mjs';
+import { UrlRefused } from '../src/ssrf.mjs';
+
+const PUBLIC = '93.184.216.34', OTHER = '93.184.216.35', PRIVATE = '10.0.0.7';
+
+async function setUp(t, { answers = {}, page = () => null } = {}) {
+  const seen = [];
+  const site = http.createServer((req, res) => {
+    const base = `http://${req.headers.host}`; seen.push(`${req.headers.host}${req.url}`);
+    const own = page(req, base); if (own) { res.writeHead(own.status ?? 200, { 'content-type': 'text/html', ...own.headers }); return res.end(own.body ?? ''); }
+    if (req.url === '/robots.txt') { res.statusCode = 404; return res.end(); }
+    if (req.url === '/sitemap.xml') return res.end(`<urlset><loc>${base}/a</loc></urlset>`);
+    res.setHeader('content-type', 'text/html'); res.end('<title>Page</title><p>Some words on a page.</p>');
+  }).listen(0, '127.0.0.1');
+  await once(site, 'listening'); t.after(() => { site.closeAllConnections(); site.close(); });
+  const lookups = []; const connected = [];
+  const resolver = async host => {
+    lookups.push(host); const list = answers[host]; if (!list) throw Object.assign(new Error('no such name'), { code: 'ENOTFOUND' });
+    const n = lookups.filter(h => h === host).length; return [].concat(list[Math.min(n, list.length) - 1]).map(address => ({ address, family: net.isIP(address) }));
+  };
+  const connect = ({ host, port, lookup }) => {
+    lookup(host, { all: true }, (_, list) => connected.push({ host, port, addresses: list.map(a => a.address) }));
+    return net.connect(site.address().port, '127.0.0.1');
+  };
+  return { site, seen, lookups, connected, policy: { ...crawlPolicy({ CRAWL_MAX_SECONDS: '60' }), resolver, connect } };
+}
+const closed = socket => new Promise(resolve => socket.once('close', resolve));
+const crawl = (policy, req) => runCrawl({ render: 'never', max_pages: 5, ...req }, policy);
+
+// The answer turns private at the first lookup, the second, and so on, until the crawl makes fewer lookups than that. So every
+// lookup of the crawl is once the first one with the private answer: those of the checks, and those of the connections.
+for (const [what, req, page] of [
+  ['a page', { start_urls: ['http://turns.test/'] }],
+  ['a sitemap', { mode: 'sitemap', start_urls: ['http://turns.test/'] }],
+  ['a redirect target', { start_urls: ['http://good.test/go'], same_domain_only: false }, r => (r.url === '/go' ? { status: 302, headers: { location: 'http://turns.test/in' } } : null)],
+]) test(`a name that turns private at any moment is never connected to: ${what}`, async t => {
+  let atConnection = 0;
+  for (let turn = 1; ; turn++) {
+    assert.ok(turn < 30);
+    const { policy, lookups, connected } = await setUp(t, { answers: { 'good.test': [PUBLIC], 'turns.test': [...Array(turn - 1).fill(PUBLIC), PRIVATE] }, page });
+    let refusedAtConnection = false; const own = policy.resolver;
+    policy.resolver = async (...args) => { const list = await own(...args); if (list[0].address === PRIVATE && new Error().stack.includes('address-guard.mjs')) refusedAtConnection = true; return list; };
+    const answer = await crawl(policy, req).catch(e => { if (e instanceof UrlRefused) return e.refused; throw e; });
+    if (lookups.filter(h => h === 'turns.test').length < turn) break;
+    assert.ok(!connected.some(c => c.addresses.includes(PRIVATE)), `turn ${turn}`);
+    assert.match(JSON.stringify(answer), /private_address/, `turn ${turn}`);
+    if (refusedAtConnection) atConnection++;
+  }
+  assert.ok(atConnection, 'at least once only the connection saw the private address');
+});
+
+test('a connection goes to the very addresses that were checked, whatever the name server says next', async t => {
+  const answers = { 'site.test': [[PUBLIC, OTHER], PRIVATE] };
+  const { policy, lookups, connected } = await setUp(t, { answers }); const guard = new AddressGuard(policy); const client = releasableClient(undefined, guard);
+  const response = await client.sendRequest(new Request('http://site.test/x')); assert.match(await response.text(), /Some words/);
+  assert.deepEqual(lookups, ['site.test'], 'one lookup for one connection');
+  assert.deepEqual(connected, [{ host: 'site.test', port: 80, addresses: [PUBLIC, OTHER] }]);
+  client.release();
+});
+
+test('every request of a crawl goes through the guard: robots.txt, sitemap, pages, a redirect to another site', async t => {
+  const { policy, seen, connected } = await setUp(t, { answers: { 'one.test': [PUBLIC], 'two.test': [OTHER] }, page: req => (req.url === '/a' ? { status: 301, headers: { location: 'http://two.test/b' } } : null) });
+  const r = await crawl(policy, { mode: 'sitemap', start_urls: ['http://one.test/'], same_domain_only: false });
+  for (const u of ['one.test/robots.txt', 'one.test/sitemap.xml', 'one.test/a', 'two.test/b']) assert.ok(seen.includes(u), `${u} in ${seen}`);
+  assert.deepEqual([...new Set(connected.map(c => `${c.host} ${c.addresses}`))].sort(), [`one.test ${PUBLIC}`, `two.test ${OTHER}`]);
+  assert.ok(r.stats);
+});
+
+test('the request itself is the same with and without the guard', async t => {
+  const heads = [];
+  const site = http.createServer((req, res) => { heads.push([req.method, req.url, req.rawHeaders]); res.end('ok'); }).listen(0, '127.0.0.1'); await once(site, 'listening'); t.after(() => { site.closeAllConnections(); site.close(); });
+  const policy = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }); const url = `http://127.0.0.1:${site.address().port}/p?q=1`;
+  for (const guard of [null, new AddressGuard(policy)]) { const c = releasableClient(undefined, guard); await (await c.sendRequest(new Request(url, { headers: { 'user-agent': 'x', 'accept-language': 'en' } }))).text(); c.release(); }
+  assert.equal(heads.length, 2); assert.deepEqual(heads[1], heads[0]);
+});
+
+test('a TLS connection is passed on untouched, with the name of the site', async t => {
+  let hello = null; const site = net.createServer(s => { s.on('error', () => {}); s.once('data', d => { hello = d; s.destroy(); }); }).listen(0, '127.0.0.1'); await once(site, 'listening'); t.after(() => site.close());
+  const policy = { ...crawlPolicy({}), resolver: async () => [{ address: PUBLIC, family: 4 }], connect: () => net.connect(site.address().port, '127.0.0.1') };
+  const client = releasableClient(undefined, new AddressGuard(policy)); t.after(() => client.release());
+  await assert.rejects(client.sendRequest(new Request('https://secure.test/')));
+  assert.equal(hello?.[0], 0x16); assert.ok(hello.includes('secure.test'));
+});
+
+test('a site that refuses, has no name or never answers fails as before, and is not called refused', async t => {
+  const gone = net.createServer().listen(0, '127.0.0.1'); await once(gone, 'listening'); const port = gone.address().port; gone.close(); await once(gone, 'close');
+  const { policy } = await setUp(t, { answers: { 'down.test': [PUBLIC], 'silent.test': [PUBLIC] } });
+  const quiet = net.createServer(s => s.on('error', () => {})).listen(0, '127.0.0.1'); await once(quiet, 'listening'); t.after(() => quiet.close());
+  policy.connect = ({ host }) => net.connect(host === 'down.test' ? port : quiet.address().port, '127.0.0.1');
+  const client = releasableClient(new LimitedClient(2000), new AddressGuard(policy)); t.after(() => client.release());
+  for (const host of ['down.test', 'nowhere.test']) await assert.rejects(client.sendRequest(new Request(`http://${host}/`)), e => !(e instanceof UrlRefused) && e.name === 'ConnectError');
+  await assert.rejects(client.sendRequest(new Request('http://silent.test/'), { timeoutMillis: 200 }), { name: 'TimeoutError' });
+});
+
+test('a proxy set with CRAWL_PROXY_URL is used instead of the guard', async t => {
+  let asked = 0; const proxy = http.createServer((req, res) => { asked++; res.end('from the proxy'); }).listen(0, '127.0.0.1'); await once(proxy, 'listening'); t.after(() => { proxy.closeAllConnections(); proxy.close(); });
+  const guard = new AddressGuard(crawlPolicy({})); guard.start = () => { throw new Error('guard used'); };
+  const client = releasableClient(undefined, guard); const response = await client.sendRequest(new Request('http://any.test/'), { proxyUrl: `http://127.0.0.1:${proxy.address().port}` });
+  assert.equal(await response.text(), 'from the proxy'); assert.equal(asked, 1); client.release();
+});
+
+test('the end of the crawl closes the guard and its connections; an unfinished or strange handshake holds nothing', async t => {
+  const { policy, site } = await setUp(t, { answers: { 'site.test': [PUBLIC] } }); const guard = new AddressGuard(policy);
+  const client = releasableClient(undefined, guard); await (await client.sendRequest(new Request('http://site.test/'))).text();
+  const port = Number(new URL(await guard.start()).port);
+  const strange = net.connect(port, '127.0.0.1'); strange.on('error', () => {}); strange.write('GET / HTTP/1.1\r\n\r\n'.padEnd(400)); await closed(strange);
+  const half = net.connect(port, '127.0.0.1'); half.on('error', () => {}); await once(half, 'connect'); half.write(Buffer.from([5]));
+  const over = closed(half); client.release(); await over;
+  await assert.rejects(once(net.connect(port, '127.0.0.1'), 'connect'), { code: 'ECONNREFUSED' });
+  for (let i = 0; i < 50 && await new Promise(r => site.getConnections((_, n) => r(n))); i++) await new Promise(r => setTimeout(r, 20));
+  assert.equal(await new Promise(r => site.getConnections((_, n) => r(n))), 0);
+});

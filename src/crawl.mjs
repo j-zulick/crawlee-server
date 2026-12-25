@@ -7,6 +7,7 @@ import { Request as QueuedRequest, KeyValueStore } from '@crawlee/core';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { checkUrl, UrlRefused } from './ssrf.mjs';
+import { AddressGuard } from './address-guard.mjs';
 import { load } from 'cheerio';
 import { extractVehicle, extractGeneric, looksLikeListing } from './extract.mjs';
 import { capturePolicy, storeFor, captureResponse } from './capture.mjs';
@@ -156,7 +157,8 @@ function bounded(response) {
 // their own, also for their time limit; release() cuts the links to Crawlee's signals and the timers when the crawl is over,
 // and ends what is still downloading: a robots.txt, for example, can outlast the page that asked for it. A page that ran out
 // of time can go on to the next robots.txt after that, so later requests are refused.
-export function releasableClient(client = new LimitedClient()) {
+// With a guard every connection goes through it, except those that CRAWL_PROXY_URL sends to another proxy.
+export function releasableClient(client = new LimitedClient(), guard = null) {
   const links = new Set(); let released = false;
   return {
     async sendRequest(request, { signal, timeoutMillis, ...options } = {}) {
@@ -166,9 +168,14 @@ export function releasableClient(client = new LimitedClient()) {
       const timer = timeoutMillis && setTimeout(() => own.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), timeoutMillis).unref();
       signal?.addEventListener('abort', abort, { once: true });
       links.add(() => { clearTimeout(timer); signal?.removeEventListener('abort', abort); own.abort(); });
-      return bounded(await client.sendRequest(request, { ...options, signal: own.signal }));
+      if (!guard || options.proxyUrl) return bounded(await client.sendRequest(request, { ...options, signal: own.signal }));
+      const from = Date.now(); const proxyUrl = await guard.start();
+      try { return bounded(await client.sendRequest(request, { ...options, proxyUrl, signal: own.signal })); } catch (e) {
+        const reason = guard.reasonFor(new URL(request.url).hostname.replace(/^\[|\]$/g, ''), from); if (reason) throw new UrlRefused(reason);
+        throw e;
+      }
     },
-    release() { released = true; for (const cut of links) cut(); links.clear(); },
+    release() { released = true; for (const cut of links) cut(); links.clear(); guard?.close(); },
   };
 }
 
@@ -250,7 +257,7 @@ export function usableLines([seeds, ...rest]) {
 
 // onPage(key, url) tells which page is being read, onPage(key) that it no longer is. `report` { stopped, open }: read nothing, only
 // make the report of a crawl that was stopped from outside, from its journal and the pages that were open then (key -> URL).
-export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fetcher = fetch, firecrawlFetcher = fetch, clientId = null, journal = null, answerBy = Infinity, after = () => {}, onPage = () => {}, report = null } = {}) {
+export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fetcher = null, firecrawlFetcher = fetch, clientId = null, journal = null, answerBy = Infinity, after = () => {}, onPage = () => {}, report = null } = {}) {
   const req = validateRequest(reqBody, policy);
   const past = usableLines(journal?.lines ?? []);
   const resumed = past.length > 0;
@@ -276,6 +283,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const fcStats = { rendered: 0, fallback_after_http_failure: 0, failures: [], budget_skips: 0, map_urls: 0 };
   const bStats = { rendered: 0, blocked_requests: 0, blocked_websockets: 0, refused_pages: 0 };
   const cap = { problem: null, stored: 0, notStored: {} };
+  let userAgent = past.findLast(l => typeof l.agent === 'string')?.agent ?? null;   // of the browser that read the pages
 
   // Everything a page adds to the report goes through note(), so a journal can hold it and replay it with the same code.
   const counters = { run, skipped: skippedCounts, firecrawl: fcStats, browser: bStats, capture: cap };
@@ -347,7 +355,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     if (!journal) return;
     // A record is saved without its duplicate URLs: each duplicate's own page adds its URL again on replay.
     const fx = store.fx.map(e => (e[0] === 'record' && e[1].duplicate_urls ? ['record', { ...e[1], duplicate_urls: [] }, e[2]] : e));
-    await journal.append({ ...line, fx, t: Date.now() - started, r: ranBefore + (runStarted ? Date.now() - runStarted : 0) });
+    await journal.append({ ...line, ...(userAgent ? { agent: userAgent } : {}), fx, t: Date.now() - started, r: ranBefore + (runStarted ? Date.now() - runStarted : 0) });
   };
   // Handlers run inside perPage(). What a failed attempt added stays with the page until it finishes, as in the report.
   const open = new Map();
@@ -500,6 +508,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   let seeds = req.start_urls;
   const keep = u => wanted(u) && isDetail(u); let unlisted = false;
   let mapFellBackToStarts = false; let unreadSitemaps = 0;
+  const httpClient = releasableClient(undefined, new AddressGuard(policy));   // for everything but Firecrawl and the browser's own pages
+  fetcher ??= (url, { signal, ...init }) => httpClient.sendRequest(new Request(url, init), { signal });
   const discover = async () => {
     if (req.mode === 'sitemap') {
       const fromMap = [];
@@ -535,7 +545,6 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     await save({ seeds, cut: left, ...(over.length ? { over: over.map(u => [u, 0]) } : {}), ...roomFor(left), starts: mapFellBackToStarts, ...(unreadSitemaps ? { unread: unreadSitemaps } : {}) }, found);
   }
 
-  let userAgent = null;   // of the browser; result() names it, so it is declared before the report of a stopped crawl
   if (report) {
     for (const [key, url] of report.open) { reached.add(key); settled.add(key); failures.unshift({ url, error: 'not_finished' }); givenUp++; }
     stoppedReason = report.stopped;
@@ -547,7 +556,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const messageOf = error => (error instanceof UrlRefused ? error.reason : String(error?.message || error).split('\n')[0].slice(0, 160));
   const retryLater = ({ request }, error) => { troubles.set(request.uniqueKey, { url: request.url, error: messageOf(error) }); onPage(request.uniqueKey); };
   // render=browser: the same queue, limits, robots.txt and extraction, fetched by Chromium as the chosen device.
-  let guardProxy = null; const httpClient = releasableClient();
+  let guardProxy = null;
   const browserCrawler = async () => {
     guardProxy = new GuardProxy(policy);
     const kit = await loadBrowserKit(policy.browser, req.device, await guardProxy.start());
@@ -837,7 +846,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       ...(unreadSitemaps ? [`${unreadSitemaps} sitemap(s) or more were not read, or not to their end (at most ${MAX_SITEMAPS} per start URL and 5 MB each, same site only, not packed, and only if the site answers without an error or redirect); pages listed only there were not discovered.`] : []),
       ...(unlisted ? ['The crawl ended while the list of pages was still being made, so only the start pages are named; other pages of the site are missing here.'] : []),
       ...(givenUp ? [`The answer was due, so ${givenUp} page(s) still being read were given up; they are listed under failures as not_finished.`] : []),
-      ...(fcStats.budget_skips ? [`${fcStats.budget_skips} page(s) were not rendered because the limit of ${policy.firecrawl.maxRendersPerCrawl} renders per crawl was reached; JavaScript-built data on them is missing.`] : []),
+      ...(fcStats.budget_skips ? [`${fcStats.budget_skips} page(s) were not rendered because the limit of${policy.firecrawl ? ` ${policy.firecrawl.maxRendersPerCrawl}` : ''} renders per crawl was reached; JavaScript-built data on them is missing.`] : []),
       ...(missed ? [`${missed} page(s) were not tried before the crawl ended (${stoppedReason ?? 'not_reached'}); they are listed under not_tried.`] : []),
       ...(STOPS[stoppedReason] ? [STOPS[stoppedReason]] : []),
       ...(Math.max(failures.length, refused.length, notTried.length) > 50 ? ['failures, refused and not_tried show 50 entries each at most; stats has the totals.'] : []),

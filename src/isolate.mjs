@@ -113,7 +113,7 @@ export function isolated(limits) {
     const cleaned = []; let concurrency; let pagesHere = 0;   // pages the present process has finished
     const report = (stopped, open = new Map()) => runCrawl(body, policy, { clientId, journal: { crawlId, lines, replace: async () => {}, append: async () => {} }, report: { stopped, open } });
     try {
-      for (let stops = 0, again = 0; ;) {
+      for (let stops = 0, again = 0, empty = 0; ;) {
         pagesHere = 0;
         const r = await attempt({ body: concurrency ? { ...body, concurrency } : body, policy, clientId, answerBy: Number.isFinite(answerBy) ? answerBy : null }, { journal: { crawlId, lines }, until, signal, onLine, room, gone: p => cleaned.push(p) });
         if (r.out) return r.out;
@@ -134,7 +134,8 @@ export function isolated(limits) {
         }
         if (suspects > 1 || !sure) concurrency = 1;
         await Promise.all(cleaned);   // the next process needs the memory of this one
-        if (!suspects || Math.max(stops, again) >= MAX_STOPS || until - Date.now() < 15_000) return await report(r.why, r.open);
+        // With no page begun, no page is to blame: one more try, unless it hung, because it would hang again.
+        if ((!suspects && (r.why === 'stalled' || ++empty > 1)) || Math.max(stops, again) >= MAX_STOPS || until - Date.now() < 15_000) return await report(r.why, r.open);
       }
     } finally { after(Promise.all(cleaned)); }
   };
