@@ -38,4 +38,5 @@ jobs:
       # Not on a push: the version is pinned there before its images exist.
       - name: The published image with its 2 GB of memory (a page of 1 GB, a stop during a crawl)
         if: github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch'
-        run: node test/image-limits.mjs "$(sed -nE 's/^ *image: ([^ ]+).*/\1/p' deploy/komodo/compose.browser.yaml)"
+        run: |
+          node test/image-limits.mjs "$(sed -nE 's/^ *image: ([^ ]+).*/\1/p' deploy/komodo/compose.browser.yaml)"
