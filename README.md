@@ -151,7 +151,7 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 |---|---|---|
 | `CRAWL_TOKEN_FILE` or `CRAWL_TOKEN` | required | bearer token, 24+ characters |
 | `CRAWL_MAX_PAGES` / `CRAWL_MAX_CONCURRENCY` / `CRAWL_MAX_SECONDS` | 300 / 5 / 150 | hard caps per crawl |
-| `CRAWL_ANSWER_SECONDS` | `CRAWL_MAX_SECONDS` + 15 | `/v1/crawl` answers within this time after the request arrived, waiting in line included |
+| `CRAWL_ANSWER_SECONDS` | `CRAWL_MAX_SECONDS` + 15, at most 86400 | `/v1/crawl` answers within this time after the request arrived, waiting in line included |
 | `CRAWL_IGNORE_ROBOTS` | `false` | `true` turns robots.txt checks off; `/healthz` and every result say so |
 | `CRAWL_PROXY_URL`, `CRAWL_USER_AGENT` | — | outbound proxy, user agent |
 | `FIRECRAWL_URL`, `FIRECRAWL_API_KEY_FILE` | off | enable Firecrawl; the key is never logged or returned |

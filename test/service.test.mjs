@@ -475,6 +475,11 @@ test('no Firecrawl render starts or goes on after the answer', async t => {
   await tail; await delay(500); assert.deepEqual([begun, open], [2, 0], 'two places: three pages waited for one');
 });
 
+test('a CRAWL_MAX_SECONDS that worked without CRAWL_ANSWER_SECONDS still does', () => {
+  for (const CRAWL_MAX_SECONDS of ['0', '150', '86400', '200000']) createServer({ env: { CRAWL_TOKEN: 'x'.repeat(32), CRAWL_MAX_SECONDS } });
+  for (const CRAWL_ANSWER_SECONDS of ['15', '86401', 'soon']) assert.throws(() => createServer({ env: { CRAWL_TOKEN: 'x'.repeat(32), CRAWL_ANSWER_SECONDS } }), /CRAWL_ANSWER_SECONDS/);
+});
+
 test('/v1/crawl: a request that waited too long is told busy, one that got its turn answers in time, a stuck crawl ends the wait', async t => {
   const gates = []; const seen = [];
   const crawl = async (body, _policy, { answerBy, after }) => { seen.push(answerBy - Date.now()); const hold = new Promise(r => gates.push(r)); if (body.start_urls[0].endsWith('/tail')) { after(hold); return { status: 'ok' }; } await hold; return { status: 'ok' }; };

@@ -35,7 +35,7 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
   let jobWaiting = 0;   // a waiting job is in line like a request but does not use up a CRAWL_MAX_QUEUED place
   // An answer is due this long after the request arrived, waiting in line included, so that callers and proxies with a time
   // limit get the pages read so far. A request that waited until too little time is left for a crawl is told `busy`.
-  const answerSecs = Number(env.CRAWL_ANSWER_SECONDS || base.maxSeconds + 15);
+  const answerSecs = Number(env.CRAWL_ANSWER_SECONDS || Math.min(Math.max(base.maxSeconds, 1) + 15, 86_400));
   if (!(answerSecs > 15 && answerSecs <= 86_400)) throw Error('CRAWL_ANSWER_SECONDS must be a number above 15, at most 86400');
   const maxWaitMs = (answerSecs - 15) * 1000 * 2 / 3;
   const acquire = arrived => {
