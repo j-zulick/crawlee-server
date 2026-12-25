@@ -25,7 +25,7 @@ the page was fetched. One container, one token, safe against requests to private
 ```bash
 docker run -d --name crawlee-server -p 127.0.0.1:8794:8794 \
   -e CRAWL_TOKEN="$(openssl rand -hex 32 | tee crawl.token)" \
-  ghcr.io/j-zulick/crawlee-server:2.6.0
+  ghcr.io/j-zulick/crawlee-server:2.7.0
 
 curl -s localhost:8794/v1/crawl -H "Authorization: Bearer $(cat crawl.token)" -H 'Content-Type: application/json' -d '{
   "start_urls": ["https://books.toscrape.com/catalogue/category/books/poetry_23/index.html"],
@@ -48,7 +48,7 @@ Browser mode with device views (2.3.0) needs the `-browser` image, which adds Ch
 [docs/BROWSER.md](docs/BROWSER.md)):
 
 ```bash
-docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.6.0-browser
+docker run -d --init --shm-size 1g --memory 2g ... ghcr.io/j-zulick/crawlee-server:2.7.0-browser
 # then, for example:
 #   { "start_urls": ["https://example.com/listings"], "mode": "page", "render": "browser", "device": "mobile" }
 ```
@@ -85,14 +85,21 @@ Crawlee owns the queue, limits, robots.txt, SSRF checks and extraction. Firecraw
 | `include_patterns` / `exclude_patterns` | — | globs; `*` = one path segment, `**` = anything |
 | `selectors` | — | named CSS selectors to return as fields (generic) or to override fields (vehicle) |
 | `max_pages`, `max_depth`, `concurrency` | 50, 2, 3 | capped by the server limits below. `max_depth` counts the fewest clicks from a start URL |
+| `answer_seconds` | — | how long the caller waits, 20 or more: the answer comes within this time when it is shorter than `CRAWL_ANSWER_SECONDS`. Ask for a few seconds less than your own time limit |
 | `capture` | `false` | `true` stores the raw page for each record and adds `capture_id`, `sha256` and `fetched_at` to it (see [docs/CAPTURE.md](docs/CAPTURE.md)) |
 
-The response has `status`, `stats`, `records`, `failures`, `refused` (with reasons), a `firecrawl` block (pages
+The response has `status`, `stats`, `records`, `failures`, `refused` (with reasons), `not_tried`, a `firecrawl` block (pages
 rendered, blocked pages recovered, failures), a `browser` block in browser mode (device, user agent, pages rendered,
 requests blocked by the address guard) and `limitations`. A page that answers with an HTTP error (404, for example) is a
 failure, never a record. `stats.stopped` is `max_pages` when the page limit left a page the crawl had found untried,
-`time_budget` when time ran out, and otherwise `null`. A page still being read when the answer was due is a failure with the
-error `not_finished`.
+`time_budget` when time ran out, `stalled`, `memory` or `crashed` when the crawl broke down and could not go on,
+`server_stopping` when the server was stopped, and otherwise `null`. A page still being read when the answer was due is a failure with the
+error `not_finished`. A page that hung or overfilled the crawl's process is a failure too (`page_stalled`,
+`page_out_of_memory`, `page_crashed`), and the other pages are still read.
+
+Every page the crawl knew of is accounted for: it was read, or it is in `failures`, `refused` or `not_tried` (each lists 50 at
+most; `stats` has the totals). `not_tried` gives a `reason`: `page_limit`, or what stopped the crawl. `status` is `ok` only when nothing went
+wrong: with `partial` some page failed, was not tried for another reason than `max_pages`, or could not be rendered.
 
 Errors from `POST /v1/crawl`:
 
@@ -102,6 +109,7 @@ Errors from `POST /v1/crawl`:
 | 400 `device_requires_render_browser` / `device_must_be_desktop_mobile_or_tablet` | `device` without browser mode, or an unknown device |
 | 503 `browser_unavailable` | browser mode is on but Playwright could not be loaded |
 | 429 `busy` | another crawl is running and the line is full, or this request waited too long in it; try again after `retry_after_s` |
+| 503 `server_stopping` | the server is restarting; try again after `retry_after_s` |
 | 504 `crawl_timed_out` | the crawl was stuck when its answer was due (`CRAWL_ANSWER_SECONDS`) |
 | 400 `url_refused` | one or more start URLs failed the address guard. `refused` lists each one as `{ "url", "reason" }` (reasons such as `private_address`, `private_host`, `dns_failed`, `port_not_allowed`, `scheme_not_allowed`, `credentials_in_url`, `invalid_url`); `reason` repeats the first. No IP addresses are returned, and nothing is crawled |
 
@@ -152,6 +160,8 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 | `CRAWL_TOKEN_FILE` or `CRAWL_TOKEN` | required | bearer token, 24+ characters |
 | `CRAWL_MAX_PAGES` / `CRAWL_MAX_CONCURRENCY` / `CRAWL_MAX_SECONDS` | 300 / 5 / 150 | hard caps per crawl |
 | `CRAWL_ANSWER_SECONDS` | `CRAWL_MAX_SECONDS` + 15, at most 86400 | `/v1/crawl` answers within this time after the request arrived, waiting in line included |
+| `CRAWL_STALL_SECONDS` | 15 | a crawl process that is silent for this long is stopped |
+| `CRAWL_MEMORY_MB` | 80% of the container's limit, or 1600 | a crawl process that uses more is stopped; also when the container as a whole passes 85% of its limit |
 | `CRAWL_IGNORE_ROBOTS` | `false` | `true` turns robots.txt checks off; `/healthz` and every result say so |
 | `CRAWL_PROXY_URL`, `CRAWL_USER_AGENT` | — | outbound proxy, user agent |
 | `FIRECRAWL_URL`, `FIRECRAWL_API_KEY_FILE` | off | enable Firecrawl; the key is never logged or returned |

@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.7.0 — Dec 2026
+
+- Every crawl runs in a process of its own. A page can no longer freeze, crash or fill the server: a crawl process that is
+  silent for `CRAWL_STALL_SECONDS` (15) or takes too much memory is stopped. The page that broke it is a failure
+  (`page_stalled`, `page_out_of_memory` or `page_crashed`), and the other pages are still read.
+- The response accounts for every page the crawl knew of. New: `not_tried` lists pages that were found and not tried, each with
+  the reason, and `stats.not_tried` counts them. A page whose first try had failed when time ran out is a failure.
+- `status` is `partial` instead of `ok` when pages were not tried for another reason than `max_pages`, or when Firecrawl
+  failed or its render limit was reached. Without records such a crawl is `failed` instead of `no_records`.
+- New request field `answer_seconds`: the caller's own time limit for the answer, when it is shorter than the server's.
+- A caller that disconnects gives up its crawl or its place in line, so the next caller does not wait for it.
+- On SIGTERM a running crawl is answered with the pages it has, waiting requests get 503 `server_stopping`, and jobs go on
+  after the restart.
+- Fix: an HTML page that leaves out the `<body>` tag has its text.
+- Fix (`render: "browser"`): an image or script that redirects to a host name that doesn't exist no longer refuses the
+  whole page. A private address or a port that is not allowed still does.
+- Fix: a page that names a microdata property `constructor` is read.
+- A link repeated on a page is handled once, with `<base href>` respected everywhere. Links over 8,000 characters are left
+  out (`links_not_followed.too_long`). A page is read up to 25 MB, unpacked. A record of more than a million characters is cut
+  and marked `truncated`.
+- What Crawlee prints appears in the server log as one quoted `crawl_log` line per line.
+
 ## 2.6.0 — Dec 2026
 
 - `POST /v1/crawl` answers within a fixed time after the request arrived, waiting in line included: `CRAWL_ANSWER_SECONDS`,

@@ -4,7 +4,8 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
-import { runCrawl, crawlPolicy, validateRequest, checkStarts, BadRequest } from './crawl.mjs';
+import { crawlPolicy, validateRequest, checkStarts, BadRequest } from './crawl.mjs';
+import { isolated, isolationPolicy } from './isolate.mjs';
 import { UrlRefused } from './ssrf.mjs';
 import { storeFor, isCaptureId, sha256Hex, captureMacKey } from './capture.mjs';
 import { makeResolveClient, ownsCapture } from './client.mjs';
@@ -23,7 +24,7 @@ export async function memory(dir = '/sys/fs/cgroup') {
   return { process_mb: mb(rss), heap_mb: mb(heapUsed), container_mb: mb(Math.max(0, parseInt(current, 10) - cache)), limit_mb: mb(parseInt(max, 10)) };
 }
 
-export function createServer({ env = process.env, crawl = runCrawl } = {}) {
+export function createServer({ env = process.env, crawl = isolated(isolationPolicy(env)) } = {}) {
   const base = crawlPolicy(env);
   const token = env.CRAWL_TOKEN_FILE ? readFileSync(env.CRAWL_TOKEN_FILE, 'utf8').trim() : env.CRAWL_TOKEN || '';
   if (token.length < 24) throw Error('CRAWL_TOKEN_FILE must hold a token of 24+ characters');
@@ -37,14 +38,22 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
   // limit get the pages read so far. A request that waited until too little time is left for a crawl is told `busy`.
   const answerSecs = Number(env.CRAWL_ANSWER_SECONDS || Math.min(Math.max(base.maxSeconds, 1) + 15, 86_400));
   if (!(answerSecs > 15 && answerSecs <= 86_400)) throw Error('CRAWL_ANSWER_SECONDS must be a number above 15, at most 86400');
-  const maxWaitMs = (answerSecs - 15) * 1000 * 2 / 3;
-  const acquire = arrived => {
+  // A caller can ask for an earlier answer, for example because it stops waiting sooner: `answer_seconds` in the request.
+  const answerTime = body => {
+    const n = body?.answer_seconds; if (n === undefined) return answerSecs;
+    if (!Number.isInteger(n) || n < 20 || n > 86_400) throw new BadRequest('answer_seconds_must_be_20_to_86400');
+    return Math.min(n, answerSecs);
+  };
+  const stopping = new AbortController();   // aborted when the server is told to stop
+  const acquire = (arrived, waitMs, signal) => {
     if (running < 1) { running++; return Promise.resolve(); }
     const busy = Object.assign(Error('busy'), { busy: true });
     if (waiters.length - jobWaiting >= maxQueued) return Promise.reject(busy);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { waiters.splice(waiters.indexOf(start), 1); reject(busy); }, Math.max(0, arrived + maxWaitMs - Date.now()));
-      const start = () => { clearTimeout(timer); resolve(); };
+      const leave = () => { const i = waiters.indexOf(start); if (i < 0) return; waiters.splice(i, 1); clearTimeout(timer); reject(busy); };
+      const timer = setTimeout(leave, Math.max(0, arrived + waitMs - Date.now()));
+      const start = () => { clearTimeout(timer); signal.removeEventListener('abort', leave); resolve(); };
+      signal.addEventListener('abort', leave, { once: true });
       waiters.push(start);
     });
   };
@@ -52,7 +61,10 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
   const acquireForJob = async () => { if (running < 1) { running++; return; } jobWaiting++; await new Promise(r => waiters.push(r)); jobWaiting--; };
   let served = 0;
   const jobsCfg = jobsPolicy(env);
-  const jobs = jobsCfg && new JobRunner(jobsCfg, { acquire: acquireForJob, release, run: async (body, opts) => { const out = await crawl(body, policy, opts); served++; return out; } });
+  const jobs = jobsCfg && new JobRunner(jobsCfg, { acquire: acquireForJob, release, run: async (body, opts) => {
+    // A job that the server's stop cuts off has no result: its journal stays, and the next start goes on with it.
+    const out = await crawl(body, policy, { ...opts, signal: stopping.signal }); if (stopping.signal.aborted) return new Promise(() => {}); served++; return out;
+  } });
 
   const send = (res, code, obj) => { const b = JSON.stringify(obj); res.writeHead(code, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b), 'cache-control': 'no-store' }); res.end(b); };
 
@@ -117,12 +129,18 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
         if (added.problem) return send(res, added.problem === 'jobs_unavailable' ? 503 : 429, { error: added.problem });
         return send(res, 202, { job_id: added.job_id, status: 'queued' });
       }
-      try { await acquire(arrived); } catch { return send(res, 429, { error: 'busy', retry_after_s: 30 }); }
+      const secs = answerTime(body);
+      if (stopping.signal.aborted) return send(res, 503, { error: 'server_stopping', retry_after_s: 30 });
+      // When the caller has gone, its place in line and its crawl are given up: the next caller should not wait for them.
+      const left = new AbortController(); res.on('close', () => { if (!res.writableFinished) left.abort('caller_left'); });
+      const signal = AbortSignal.any([left.signal, stopping.signal]);
+      try { await acquire(arrived, (secs - 15) * 1000 * 2 / 3, signal); } catch { return stopping.signal.aborted ? send(res, 503, { error: 'server_stopping', retry_after_s: 30 }) : send(res, 429, { error: 'busy', retry_after_s: 30 }); }
       // The next crawl starts when this one is cleaned up, which can be after its answer.
-      let cleanedUp; let timer; const answerBy = arrived + answerSecs * 1000;
-      const work = crawl(body, policy, { clientId, answerBy, after: p => { cleanedUp = p; } });
+      let cleanedUp; let timer; const answerBy = arrived + secs * 1000;
+      const work = crawl(body, policy, { clientId, answerBy, signal, after: p => { cleanedUp = p; } });
       work.catch(() => {}).then(() => cleanedUp).catch(() => {}).then(release);
       const out = await Promise.race([work, new Promise(r => { timer = setTimeout(r, answerBy - Date.now(), null); })]).finally(() => clearTimeout(timer));
+      if (left.signal.aborted) return res.destroy();
       if (!out) return send(res, 504, { error: 'crawl_timed_out' });   // stuck before or after the crawl itself
       served++; return send(res, 200, out);
     } catch (e) {
@@ -136,11 +154,17 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
   // Expired captures are removed now and then hourly, for as long as the server runs.
   server.on('close', storeFor(policy.capture).start());
   if (jobs) server.on('close', () => jobs.close());
+  // Answers the crawls in progress with the pages read so far. Resolves when the answers are out, or after `ms`.
+  server.stop = async (ms = 5_000) => {
+    jobs?.close(); stopping.abort('server_stopping');
+    const closed = new Promise(r => server.close(r)); server.closeIdleConnections();
+    await Promise.race([closed, new Promise(r => setTimeout(r, ms))]);
+  };
   return server;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const host = process.env.CRAWL_BIND || '127.0.0.1'; const port = Number(process.env.CRAWL_PORT || 8794);
-  createServer().listen(port, host, () => console.log(JSON.stringify({ msg: 'crawlee-server listening', host, port, version: VERSION })));
-  for (const s of ['SIGTERM', 'SIGINT']) process.on(s, () => process.exit(0));
+  const server = createServer(); server.listen(port, host, () => console.log(JSON.stringify({ msg: 'crawlee-server listening', host, port, version: VERSION })));
+  for (const s of ['SIGTERM', 'SIGINT']) process.once(s, () => server.stop().then(() => process.exit(0)));
 }

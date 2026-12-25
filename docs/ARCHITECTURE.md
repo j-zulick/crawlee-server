@@ -1,6 +1,6 @@
 # Architecture
 
-One crawl request = one fresh, in-memory Crawlee run. No shared queue, no disk state, nothing kept after the reply.
+One crawl request = one fresh, in-memory Crawlee run in a process of its own. No shared queue, no disk state, nothing kept after the reply.
 The exception is a durable job, which is off by default ([JOBS.md](JOBS.md)).
 
 ```mermaid
@@ -37,6 +37,14 @@ cost. Every record carries `fetched_via` so a caller can see what the rendering 
 
 **Crawlee owns the crawl; Firecrawl only fetches.** Queue, depth, limits, robots.txt, SSRF checks and extraction stay
 in one place whichever way a page was fetched, so results look the same either way.
+
+**One process per crawl.** The server process takes requests, keeps the line and answers `/healthz`; `src/isolate.mjs` starts a
+child process (`src/crawl-child.mjs`) for each crawl. A page can keep JavaScript busy for minutes or unpack to gigabytes, and
+only another process can end that. The child sends a sign of life every second and each finished page as a journal line, the
+same lines a durable job uses. When it goes silent, uses too much memory, dies or the answer is due, the server kills it and all
+it started, Chromium included. With one page open, that page is the cause: it is recorded as a failure and a new child
+goes on with the rest. With several open, the next child reads one page at a time, which finds the page. After eight stops, or
+without time left, the report is made from the lines. A start costs about 0.4 s and 100 MB.
 
 **Provenance per field.** The vehicle profile records which method found each field (`jsonld`, `microdata`,
 `selector`) and which required fields are missing. Missing fields are the signal that a site changed its markup
