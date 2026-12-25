@@ -168,10 +168,12 @@ export function releasableClient(client = new LimitedClient(), guard = null) {
       const timer = timeoutMillis && setTimeout(() => own.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), timeoutMillis).unref();
       signal?.addEventListener('abort', abort, { once: true });
       links.add(() => { clearTimeout(timer); signal?.removeEventListener('abort', abort); own.abort(); });
-      if (!guard || options.proxyUrl) return bounded(await client.sendRequest(request, { ...options, signal: own.signal }));
-      const from = Date.now(); const proxyUrl = await guard.start();
+      // Crawlee gives the proxy of a page as an option, and that of robots.txt with the session.
+      if (!guard || (options.proxyUrl ?? options.session?.proxyInfo?.url)) return bounded(await client.sendRequest(request, { ...options, signal: own.signal }));
+      const from = Date.now(); const proxyUrl = await guard.start(); const host = new URL(request.url).hostname;
       try { return bounded(await client.sendRequest(request, { ...options, proxyUrl, signal: own.signal })); } catch (e) {
-        const reason = guard.reasonFor(new URL(request.url).hostname.replace(/^\[|\]$/g, ''), from); if (reason) throw new UrlRefused(reason);
+        const reason = guard.reasonFor(host, from); if (reason) throw new UrlRefused(reason);
+        const why = e?.name === 'ConnectError' && guard.failureOf(host, from); if (why) e.message = `Failed to connect to the server: ${why}`;
         throw e;
       }
     },

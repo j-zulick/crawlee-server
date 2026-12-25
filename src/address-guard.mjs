@@ -14,7 +14,7 @@ const ADDRESS_MS = 2500;   // per address of a site that has several; the 250 ms
 
 export class AddressGuard {
   #server = null; #starting = null; #sockets = new Set();
-  refused = [];   // { host, reason, at }
+  refused = []; failed = [];   // { host, reason, at }; a host as in URL.hostname
 
   constructor(policy) { this.policy = policy; }
 
@@ -32,6 +32,8 @@ export class AddressGuard {
   // The reason a connection to this host was refused for since `from`, or null.
   reasonFor(host, from) { return this.refused.findLast(r => r.at >= from && r.host === host)?.reason ?? null; }
 
+  failureOf(host, from) { return this.failed.findLast(r => r.at >= from && r.host === host)?.reason ?? null; }
+
   #keep(socket) { this.#sockets.add(socket); socket.on('error', () => {}); socket.once('close', () => this.#sockets.delete(socket)); }
 
   // RFC 1928, without a login and only CONNECT: what the client sends.
@@ -45,20 +47,23 @@ export class AddressGuard {
     const port = (await take(2)).readUInt16BE();
     if (command !== 1) return client.end(REPLY(7));
 
+    const target = `http://${type === 4 ? `[${host}]` : host}:${port}/`; const name = URL.canParse(target) ? new URL(target).hostname : host;
+    const missed = reason => this.failed.push({ host: name, reason, at: Date.now() });
     let addresses = null;
     try {
-      await checkUrl(`http://${type === 4 ? `[${host}]` : host}:${port}/`, this.policy, async (name, options) => (addresses = await (this.policy.resolver ?? lookup)(name, options)));
+      await checkUrl(target, this.policy, async (...args) => (addresses = await (this.policy.resolver ?? lookup)(...args)));
     } catch (e) {
       const reason = e instanceof UrlRefused ? e.reason : 'invalid_url';
-      if (reason === 'dns_failed') return client.end(REPLY(UNREACHABLE));
-      this.refused.push({ host, reason, at: Date.now() }); return client.end(REPLY(NOT_ALLOWED));
+      if (reason === 'dns_failed') { missed(reason); return client.end(REPLY(UNREACHABLE)); }
+      this.refused.push({ host: name, reason, at: Date.now() }); return client.end(REPLY(NOT_ALLOWED));
     }
     // The addresses just checked, and no others. A host of CRAWL_ALLOW_PRIVATE_HOSTS is not looked up by the check.
     const checked = addresses && { lookup: (_name, options, done) => (options.all ? done(null, addresses) : done(null, addresses[0].address, addresses[0].family)) };
     const site = (this.policy.connect ?? net.connect)({ host, port, autoSelectFamilyAttemptTimeout: ADDRESS_MS, ...checked }); this.#keep(site); site.setNoDelay(true);
-    let through = false;
+    let through = false; site.once('error', e => through || missed(e.code ?? 'no connection'));
     site.once('connect', () => { through = true; client.setTimeout(0); client.write(REPLY(0)); client.pipe(site); site.pipe(client); });
-    site.once('close', () => (through ? client.destroySoon() : client.end(REPLY(REFUSED)))); client.once('close', () => site.destroy());
+    // A connection that broke must not look like one that ended: a page without a length would then pass for whole.
+    site.once('close', broken => (!through ? client.end(REPLY(REFUSED)) : broken ? client.resetAndDestroy() : client.destroySoon())); client.once('close', () => site.destroy());
     client.setTimeout(0);   // how long a connection may take is the client's own limit
   }
 }

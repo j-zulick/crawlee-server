@@ -97,7 +97,7 @@ test('a site that refuses, has no name or never answers fails as before, and is 
   const quiet = net.createServer(s => s.on('error', () => {})).listen(0, '127.0.0.1'); await once(quiet, 'listening'); t.after(() => quiet.close());
   policy.connect = ({ host }) => net.connect(host === 'down.test' ? port : quiet.address().port, '127.0.0.1');
   const client = releasableClient(new LimitedClient(2000), new AddressGuard(policy)); t.after(() => client.release());
-  for (const host of ['down.test', 'nowhere.test']) await assert.rejects(client.sendRequest(new Request(`http://${host}/`)), e => !(e instanceof UrlRefused) && e.name === 'ConnectError');
+  for (const host of ['down.test', 'nowhere.test']) await assert.rejects(client.sendRequest(new Request(`http://${host}/`)), e => !(e instanceof UrlRefused) && e.name === 'ConnectError' && e.message.includes(host === 'down.test' ? 'ECONNREFUSED' : 'dns_failed'));
   await assert.rejects(client.sendRequest(new Request('http://silent.test/'), { timeoutMillis: 200 }), { name: 'TimeoutError' });
 });
 
@@ -106,6 +106,29 @@ test('a proxy set with CRAWL_PROXY_URL is used instead of the guard', async t =>
   const guard = new AddressGuard(crawlPolicy({})); guard.start = () => { throw new Error('guard used'); };
   const client = releasableClient(undefined, guard); const response = await client.sendRequest(new Request('http://any.test/'), { proxyUrl: `http://127.0.0.1:${proxy.address().port}` });
   assert.equal(await response.text(), 'from the proxy'); assert.equal(asked, 1); client.release();
+});
+
+test('with CRAWL_PROXY_URL a crawl asks that proxy for robots.txt and for the page', async t => {
+  const asked = []; const proxy = http.createServer((q, r) => { asked.push(q.url); if (/robots/.test(q.url)) return r.end('User-agent: *\nDisallow: /secret\n'); r.setHeader('content-type', 'text/html'); r.end('<title>Page</title><p>Words</p>'); }).listen(0, '127.0.0.1'); await once(proxy, 'listening'); t.after(() => { proxy.closeAllConnections(); proxy.close(); });
+  const own = crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: 'behind.invalid', CRAWL_PROXY_URL: `http://127.0.0.1:${proxy.address().port}` });
+  const r = await crawl(own, { mode: 'page', start_urls: ['http://behind.invalid/secret', 'http://behind.invalid/open'] });
+  assert.deepEqual(r.records.map(x => x.url), ['http://behind.invalid/open']);
+  assert.deepEqual([...new Set(asked)].sort(), ['http://behind.invalid/open', 'http://behind.invalid/robots.txt']);
+});
+
+// Without a length only a proper close says that the page is whole.
+for (const [how, whole] of [['resetAndDestroy', false], ['end', true]]) test(`a page without a length whose connection ends by ${how} is ${whole ? 'whole' : 'a failure'}`, async t => {
+  const site = net.createServer(s => { s.on('error', () => {}); s.once('data', d => {
+    if (String(d).includes('/robots.txt')) return s.end('HTTP/1.1 404 x\r\ncontent-length: 0\r\nconnection: close\r\n\r\n');
+    s.write(`HTTP/1.1 200 OK\r\ncontent-type: text/html\r\nconnection: close\r\n\r\n<title>t</title><p>${'word '.repeat(2000)}`); setTimeout(() => s[how](), 100);
+  }); }).listen(0, '127.0.0.1'); await once(site, 'listening'); t.after(() => site.close());
+  const r = await crawl(crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' }), { mode: 'page', start_urls: [`http://127.0.0.1:${site.address().port}/`] });
+  assert.deepEqual([r.records.length, r.failures.length], whole ? [1, 0] : [0, 1]);
+});
+
+test('an IPv6 address that is refused only at the connection is called refused', async t => {
+  const guard = new AddressGuard(crawlPolicy({})); const client = releasableClient(undefined, guard); t.after(() => client.release());
+  await assert.rejects(client.sendRequest(new Request('http://[fd00::1]/')), { name: 'UrlRefused', reason: 'private_address' });
 });
 
 test('the end of the crawl closes the guard and its connections; an unfinished or strange handshake holds nothing', async t => {

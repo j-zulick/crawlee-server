@@ -4,7 +4,8 @@
 
 - Plain HTTP requests (pages, robots.txt, sitemaps, redirects) connect to the very address that was checked. The name was looked
   up once for the check and again for the connection, so a name server that changed its answer in between could lead a request to
-  a private address. With `CRAWL_PROXY_URL` set, that proxy still makes the connections for pages and robots.txt.
+  a private address. With `CRAWL_PROXY_URL` set, that proxy still makes the connections for pages and robots.txt. The variables
+  `HTTP_PROXY` and `HTTPS_PROXY`, which plain HTTP requests used to follow without a word in the documents, are not used.
 - A crawl process that ends before it has begun a page gets one more try.
 - A crawl process stuck in a long computation ends when its server is killed.
 - `browser.user_agent` is also given for a browser crawl that was stopped.

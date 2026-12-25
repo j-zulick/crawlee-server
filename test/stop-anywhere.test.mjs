@@ -157,9 +157,10 @@ test('a search pattern that takes for ever ends its own crawl, not the server', 
   let base; base = await listen(t, (q, r) => { if (q.url === '/robots.txt') { r.statusCode = 404; return r.end(); } r.setHeader('content-type', 'text/xml'); r.end(`<urlset><url><loc>${base}/${'a'.repeat(1500)}</loc></url></urlset>`); });
   const w = await world(t, []); let worst = 0; let on = true; let due = Date.now();
   const poll = (async () => { while (on) { const from = due; await w.health(); worst = Math.max(worst, Date.now() - from); due = Date.now() + 50; await delay(50); } })();
-  const from = Date.now(); const out = await w.crawl({ mode: 'sitemap', answer_seconds: 40, include_patterns: ['**a**a**a**a**b'], start_urls: [base + '/'] }); on = false; await poll;
+  const logged = t.mock.method(console, 'error'); const from = Date.now(); const out = await w.crawl({ mode: 'sitemap', answer_seconds: 40, include_patterns: ['**a**a**a**a**b'], start_urls: [base + '/'] }); on = false; await poll;
   whole(out, base + '/'); assert.equal(out.stats.stopped, 'stalled'); assert.ok(Date.now() - from < 30_000); assert.ok(worst < 1000, `/healthz took ${worst} ms`);
   assert.ok(out.limitations.some(l => /list of pages/.test(l)));
+  assert.equal(logged.mock.calls.filter(c => c.arguments[0] === 'crawl_stopped').length, 1, 'it is not tried again, because it would hang again');
 });
 
 describe('the report of a crawl that was stopped', () => {
