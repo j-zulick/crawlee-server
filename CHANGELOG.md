@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Fix (`/v1/jobs`): `progress.pages_done` counts a page once. Since 2.5.8 a page that redirects to another host could count twice.
+- Fix (`/v1/jobs`): `progress.pages_done` counts a page once. Since 2.5.8 a page that robots.txt refuses or that
+  redirects to another host could count twice.
 
 ## 2.5.8 — Dec 2026
 
