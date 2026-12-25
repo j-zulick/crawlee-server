@@ -171,13 +171,13 @@ describe('one process per crawl', { concurrency: 3 }, () => {
 });
 
 // Alone, because it looks for the crawl's process.
-test('a crawl whose process is killed keeps its pages', { skip: process.platform !== 'linux' && 'reads /proc' }, async t => {
+test('a crawl whose process is killed goes on in a new one and loses no page', { skip: process.platform !== 'linux' && 'reads /proc' }, async t => {
   const s = await site(t, { '/1': ok, '/slow': (_q, r) => { setTimeout(() => r.end(ok), 4000); } }); let lines = 0; let killed = false;
   const crawl = isolated(isolationPolicy({}));
   const mine = () => readdirSync('/proc').filter(p => { try { return /^\d+$/.test(p) && readFileSync(`/proc/${p}/cmdline`, 'utf8').includes('crawl-child.mjs') && Number(/\) \S (\d+)/.exec(readFileSync(`/proc/${p}/stat`, 'utf8'))[1]) === process.pid; } catch { return false; } });
   const run = crawl({ mode: 'page', start_urls: [s.base + '/1', s.base + '/slow'] }, crawlPolicy(envOf()), { answerBy: Date.now() + 60_000, journal: { crawlId: 'x', lines: [], replace: async () => {}, append: async () => { if (++lines === 2 && !killed) { killed = true; const [pid] = mine(); assert.ok(pid); process.kill(Number(pid), 'SIGKILL'); } } } });
   const out = await run;
-  assert.deepEqual([killed, paths(out.records), out.failures], [true, ['/1'], [{ url: s.base + '/slow', error: 'page_out_of_memory' }]]);
+  assert.deepEqual([killed, out.status, paths(out.records), out.failures], [true, 'ok', ['/1', '/slow'], []]);
 });
 
 describe('every page is accounted for', { concurrency: 4 }, () => {

@@ -20,7 +20,7 @@ jobs:
       - name: Syntax check
         run: node --check src/*.mjs
       - name: Tests (offline fixture site and fake Firecrawl; no internet)
-        run: node --test --test-reporter=spec test/*.test.mjs
+        run: node --test --test-concurrency=1 --test-reporter=spec test/*.test.mjs
 
   # Browser mode (render=browser): Playwright's Chromium headless shell, the browser tests made mandatory
   # (CRAWL_BROWSER_REQUIRED=1 fails instead of skipping), and the coverage thresholds over all of src/.

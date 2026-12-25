@@ -111,6 +111,7 @@ export function isolated(limits) {
     const report = (stopped, open = new Map()) => runCrawl(body, policy, { clientId, journal: { crawlId, lines, replace: async () => {}, append: async () => {} }, report: { stopped, open } });
     try {
       for (let stops = 1; ; stops++) {
+        const before = lines.length;
         const r = await attempt({ body: concurrency ? { ...body, concurrency } : body, policy, clientId, answerBy: Number.isFinite(answerBy) ? answerBy : null }, { journal: { crawlId, lines }, until, signal, onLine, room, gone: p => cleaned.push(p) });
         if (r.out) return r.out;
         if (r.error) throw revive(r.error);
@@ -118,14 +119,16 @@ export function isolated(limits) {
         if (r.why === 'unwanted') return null;
         if (!PAGE_ERRORS[r.why]) return await report(r.why, r.open);
         console.error('crawl_stopped', r.why, r.open.size);
-        // One page was being read: it is the cause, and is reported. With several the next processes read one at a time.
+        // One page was being read: it is the cause, and is reported. Memory can also have been filled by the pages before it, so
+        // when the process had read others, that page gets a process of its own first. With several the next processes read one at a time.
         const suspects = r.open.size;
-        if (suspects === 1) {
+        const sure = r.why === 'stalled' || lines.length === before;
+        if (suspects === 1 && sure) {
           const [[key, url]] = r.open; const last = lines.at(-1);
           await onLine({ key, links: [], fx: [['failure', { url, error: PAGE_ERRORS[r.why] }]], t: Date.now() - started, r: last?.r ?? 0 });
           r.open.clear();
         }
-        if (suspects > 1) concurrency = 1;
+        if (suspects > 1 || !sure) concurrency = 1;
         await Promise.all(cleaned);   // the next process needs the memory of this one
         if (!suspects || stops >= MAX_STOPS || until - Date.now() < 15_000) return await report(r.why, r.open);
       }
