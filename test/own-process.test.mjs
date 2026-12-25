@@ -25,8 +25,8 @@ if (process.env.CRAWL_BROWSER_REQUIRED === '1') assert.ok(haveBrowser, 'Chromium
 
 // pages: path -> HTML, or (req, res) => HTML or undefined when it answers by itself or never.
 async function site(t, pages) {
-  const hits = []; const srv = http.createServer((q, r) => {
-    hits.push(q.url); const p = pages[q.url]; if (p === undefined) { r.statusCode = 404; return r.end(); }
+  const given = new Map(Object.entries(pages)); const hits = []; const srv = http.createServer((q, r) => {
+    hits.push(q.url); const p = given.get(q.url); if (p === undefined) { r.statusCode = 404; return r.end(); }
     r.setHeader('content-type', 'text/html'); const b = typeof p === 'function' ? p(q, r) : p; if (b !== undefined) r.end(b);
   }).listen(0, '127.0.0.1');
   await once(srv, 'listening'); t.after(() => { srv.closeAllConnections(); srv.close(); });

@@ -10,7 +10,7 @@ import { UrlRefused } from './ssrf.mjs';
 import { storeFor, isCaptureId, sha256Hex, captureMacKey } from './capture.mjs';
 import { makeResolveClient, ownsCapture } from './client.mjs';
 import { DEVICE_NAMES } from './browser.mjs';
-import { JobRunner, jobsPolicy, isJobId } from './jobs.mjs';
+import { JobRunner, JobInterrupted, jobsPolicy, isJobId } from './jobs.mjs';
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
@@ -63,7 +63,7 @@ export function createServer({ env = process.env, crawl = isolated(isolationPoli
   const jobsCfg = jobsPolicy(env);
   const jobs = jobsCfg && new JobRunner(jobsCfg, { acquire: acquireForJob, release, run: async (body, opts) => {
     // A job that the server's stop cuts off has no result: its journal stays, and the next start goes on with it.
-    const out = await crawl(body, policy, { ...opts, signal: stopping.signal }); if (stopping.signal.aborted) return new Promise(() => {}); served++; return out;
+    const out = await crawl(body, policy, { ...opts, signal: stopping.signal }); if (stopping.signal.aborted) throw new JobInterrupted(); served++; return out;
   } });
 
   const send = (res, code, obj) => { const b = JSON.stringify(obj); res.writeHead(code, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(b), 'cache-control': 'no-store' }); res.end(b); };

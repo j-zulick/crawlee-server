@@ -64,6 +64,9 @@ function jobError(e) {
   return { error: 'crawl_failed' };
 }
 
+// Thrown by run() when the server stops: the job has no outcome, and the next start goes on from its journal.
+export class JobInterrupted extends Error {}
+
 export class JobRunner {
   #jobs = new Map();   // job_id -> { meta, status, startedAt, finishedAt, starts, pages, records, error? }
   #busy = false; #closed = false; #adding = 0; #timer;
@@ -181,8 +184,10 @@ export class JobRunner {
             try { await file.appendFile(JSON.stringify(line) + '\n'); await file.datasync(); } catch (e) { broken = true; console.error('job_journal_write_failed', id, e?.code); }
           })),
         };
-        try { outcome = { result: await this.run(request, { clientId, journal }) }; } catch (e) { outcome = jobError(e); }
+        let interrupted = false;
+        try { outcome = { result: await this.run(request, { clientId, journal }) }; } catch (e) { interrupted = e instanceof JobInterrupted; if (!interrupted) outcome = jobError(e); }
         await tail;
+        if (interrupted) { await file?.close(); return; }
       }
     } catch (e) { console.error('job_store_failed', id, e?.code || e?.name); outcome = { error: STORE_FAILED }; }
     await file?.close().catch(() => {});
