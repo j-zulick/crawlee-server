@@ -53,14 +53,14 @@ async function readOwn(path) {
 }
 
 const recordsIn = line => (line.fx || []).filter(e => e[0] === 'record').length;
-const progressOf = lines => { const pages = lines.filter(l => typeof l.key === 'string'); return { pages: pages.length, records: pages.reduce((n, l) => n + recordsIn(l), 0) }; };
+const progressOf = lines => { const pages = lines.filter(l => typeof l.key === 'string'); return { pages: new Set(pages.map(l => l.key)).size, records: pages.reduce((n, l) => n + recordsIn(l), 0) }; };
 
 // What POST /v1/crawl would answer for the same error, as a job's `error` fields.
 function jobError(e) {
   if (e instanceof BadRequest) return { error: e.message };
   if (e instanceof UrlRefused) return { error: 'url_refused', reason: e.reason, ...(e.refused && { refused: e.refused }) };
   if (e?.message === 'browser_unavailable') return { error: 'browser_unavailable' };
-  console.error('job_error', e?.name, String(e?.message || '').slice(0, 200));
+  console.error('job_error', e?.name, JSON.stringify(String(e?.message || '').slice(0, 200)));
   return { error: 'crawl_failed' };
 }
 
@@ -169,14 +169,14 @@ export class JobRunner {
         // The starts since the last finished page stay last, as 2.5.3 and older count them.
         const keep = ls => rewrite([...starts.slice(0, -(stuck + 1)), ...ls, ...starts.slice(-(stuck + 1))]);
         await keep(saved.lines);
-        let tail = Promise.resolve(); let broken = false;
+        let tail = Promise.resolve(); let broken = false; let keys = new Set();   // a page can have two lines
         const journal = {
           crawlId, lines: saved.lines,
           // Keeps only the lines the crawl could replay.
-          replace: ls => { Object.assign(job, progressOf(ls)); return keep(ls); },
+          replace: ls => { Object.assign(job, progressOf(ls)); keys = new Set(ls.map(l => l.key)); return keep(ls); },
           // One write at a time. After a failed write nothing more is saved; the crawl goes on in memory.
           append: line => (tail = tail.then(async () => {
-            if (line.key) { job.pages++; job.records += recordsIn(line); }
+            if (line.key) { if (!keys.has(line.key)) job.pages++; keys.add(line.key); job.records += recordsIn(line); }
             if (broken) return;
             try { await file.appendFile(JSON.stringify(line) + '\n'); await file.datasync(); } catch (e) { broken = true; console.error('job_journal_write_failed', id, e?.code); }
           })),

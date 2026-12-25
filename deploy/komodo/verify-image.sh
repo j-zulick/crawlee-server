@@ -3,7 +3,7 @@
 # VARIANT=browser checks the -browser image instead (2.3.1+): Chromium sized as in compose.browser.yaml, the page
 # rendered as a mobile device, and the capture's metadata naming the device and fetch method.
 set -euo pipefail
-version=2.5.8
+version=2.6.0
 variant=${VARIANT:-light}
 case "$variant" in
   light) image=ghcr.io/j-zulick/crawlee-server:$version ;;

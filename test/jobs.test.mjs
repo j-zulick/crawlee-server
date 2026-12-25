@@ -620,3 +620,57 @@ test('a render that ends after its page ran out of time is not counted a second 
   const out = await runCrawl({ start_urls: [s.base + '/'], mode: 'crawl', max_depth: 1, concurrency: 1, render: 'always' }, policy, { firecrawlFetcher: slowB, journal: memoryJournal([]) });
   assert.equal(slow, 2, 'the page was tried again'); assert.equal(out.stats.pages_fetched, 3); assert.deepEqual(pathsOf(out), ['/', '/a', '/b']);
 });
+
+test('a link that redirects to another host gives its room to a link the page limit left out, also after a restart', async t => {
+  const s = await graphSite(t, { '/': ['/away', '/a', '/b', '/c'], '/a': ['/d'] }, {}, { away: ['/away'] });
+  for (const [max_pages, stopped] of [[2, 'max_pages'], [3, 'max_pages'], [4, 'max_pages'], [5, null]]) for (const concurrency of [1, 3]) {
+    const body = { start_urls: [s.base + '/'], mode: 'crawl', max_depth: 2, max_pages, concurrency };
+    const check = (out, when) => assert.deepEqual([new Set(pathsOf(out)).size, out.records.length, out.stats.pages_fetched, out.stats.stopped], [max_pages, max_pages, max_pages, stopped], `max_pages=${max_pages} ${when}: ${pathsOf(out)}`);
+    check(await runCrawl(body, localPolicy()), 'plain');
+    const whole = memoryJournal([]); check(await runCrawl(body, localPolicy(), { journal: whole }), 'journal');
+    for (let n = 1; n <= whole.saved.length; n++) check(await runCrawl(body, localPolicy(), { journal: memoryJournal(whole.saved.slice(0, n)) }), `cut after ${n} lines`);
+  }
+});
+
+test('a link that gets the room of another keeps its exact address and its smallest depth after a restart, and is checked first', async t => {
+  const s = await graphSite(t, { '/': ['/away1', '/away2', '/b/?z=1&a=2'], '/b/?z=1&a=2': ['/deep'] }, {}, { away: ['/away1', '/away2'] });
+  const body = { start_urls: [s.base + '/'], mode: 'crawl', max_depth: 1, max_pages: 3, concurrency: 1 }; const whole = memoryJournal([]);
+  assert.deepEqual(pathsOf(await runCrawl(body, localPolicy(), { journal: whole })), ['/', '/b/']);
+  const run = async (lines, policy = localPolicy()) => { for (const k in s.hits) delete s.hits[k]; const out = await runCrawl(body, policy, { journal: memoryJournal(lines) }); assert.ok(!s.hits['/deep'] && !s.hits['/b?a=2&z=1'], JSON.stringify(s.hits)); return out; };
+  for (let n = 1; n <= whole.saved.length; n++) assert.deepEqual(pathsOf(await run(whole.saved.slice(0, n))), ['/', '/b/'], `cut after ${n} lines`);
+  // The same link left out twice: the smaller depth counts, whichever line comes first.
+  const [seeds, start] = whole.saved; const deeper = { ...start, key: s.base + '/x', fx: [], links: [], cut: [], room: start.room.map(([u]) => [u, 3]) };
+  for (const lines of [[seeds, start, deeper], [seeds, deeper, start]]) {
+    const journal = memoryJournal(lines); await runCrawl({ ...body, max_pages: 4 }, localPolicy(), { journal });
+    assert.deepEqual(journal.saved.filter(l => l.skipped).flatMap(l => l.links).map(l => l[1]), [1]);
+  }
+  // Left-out addresses are checked again like all others. One that is refused now is not contacted; the report says pages were left out.
+  const host = `http://localhost:${new URL(s.base).port}`; const moved = [seeds, { ...start, cut: start.cut.map(u => u.replace(s.base, host)), room: start.room.map(([u, d]) => [u.replace(s.base, host), d]) }];
+  const only = await run(moved, crawlPolicy({ CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1' })); assert.deepEqual([pathsOf(only), only.stats.stopped, Object.keys(s.hits).some(p => p.startsWith('/b'))], [['/'], 'max_pages', false]);
+  // A journal by 2.5.7 holds no addresses of left-out links: they stay left out, and the report says so.
+  const old = await run([seeds, start].map(({ room, ...l }) => l)); assert.deepEqual([pathsOf(old), old.stats.stopped], [['/'], 'max_pages']);
+});
+
+test('a redirect from one start host to another is still followed on pages that Firecrawl fetched', async t => {
+  const web = http.createServer((req, res) => {
+    if (req.url === '/robots.txt') return res.end('');
+    if (req.headers.host.startsWith('127.')) { res.writeHead(301, { location: www + req.url }); return res.end(); }
+    res.setHeader('content-type', 'text/html'); res.end(`<title>Page</title><p>${'Some words. '.repeat(30)}</p>${['/a', '/b'].map(p => `<a href="${apex + p}">p</a>`).join('')}`);
+  }).listen(0, '127.0.0.1'); await once(web, 'listening'); t.after(() => { web.closeAllConnections(); web.close(); });
+  const apex = `http://127.0.0.1:${web.address().port}`; const www = apex.replace('127.0.0.1', 'localhost');
+  const firecrawlFetcher = async (_u, init) => { const r = await fetch(JSON.parse(init.body).url); return Response.json({ success: true, data: { rawHtml: await r.text(), metadata: { url: r.url, statusCode: 200 } } }); };
+  const policy = localPolicy({ FIRECRAWL_URL: 'http://127.0.0.1:1', FIRECRAWL_API_KEY: 'fc-test-key' }); const whole = memoryJournal([]);
+  const body = { start_urls: [apex + '/', www + '/'], mode: 'crawl', max_depth: 2, max_pages: 10, render: 'always' };
+  const check = (out, when) => { for (const p of ['/a', '/b']) assert.ok(pathsOf(out).includes(p), `${p} ${when}`); };
+  check(await runCrawl(body, policy, { firecrawlFetcher, journal: whole }), 'at first');
+  for (let n = 1; n <= whole.saved.length; n++) check(await runCrawl(body, policy, { firecrawlFetcher, journal: memoryJournal(whole.saved.slice(0, n)) }), `after a cut at ${n}`);
+});
+
+test('a page with two journal lines counts as one finished page', async t => {
+  const line = { key: 'http://a.test', skipped: true, fx: [], links: [], t: 1, r: 1 }; let go; const gate = new Promise(r => { go = r; });
+  const crawl = async (_b, _p, { journal }) => { for (const l of [{ seeds: ['http://a.test/'], cut: [], fx: [], t: 0, r: 0 }, line, { ...line, links: [['http://a.test/b', 1]] }, { ...line, key: 'http://a.test/b' }]) await journal.append(l); await gate; return { status: 'ok' }; };
+  const { base, ended } = await serve(t, { CRAWL_JOBS_DIR: tempDir(t) }, crawl);
+  const { job_id: id } = await (await fetch(base + '/v1/jobs', { method: 'POST', headers: auth(), body: JSON.stringify(OK) })).json();
+  const progress = await until('the lines', async () => { const j = await (await fetch(`${base}/v1/jobs/${id}`, { headers: auth() })).json(); await delay(200); return j.progress?.pages_done >= 2 && j.progress; });
+  assert.equal(progress.pages_done, 2); go(); assert.equal((await ended(id)).status, 'finished');
+});

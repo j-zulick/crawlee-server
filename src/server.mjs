@@ -129,7 +129,7 @@ export function createServer({ env = process.env, crawl = runCrawl } = {}) {
       if (e instanceof BadRequest) return send(res, 400, { error: e.message });
       if (e instanceof UrlRefused) return send(res, 400, { error: 'url_refused', reason: e.reason, ...(e.refused && { refused: e.refused }) });
       if (e?.message === 'browser_unavailable') return send(res, 503, { error: 'browser_unavailable' });
-      console.error('crawl_error', e?.name, String(e?.message || '').slice(0, 200));
+      console.error('crawl_error', e?.name, JSON.stringify(String(e?.message || '').slice(0, 200)));
       return send(res, 500, { error: 'crawl_failed' });
     }
   });

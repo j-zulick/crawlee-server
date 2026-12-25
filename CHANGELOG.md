@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.5.8 — Dec 2026
+## 2.6.0 — Dec 2026
 
 - `POST /v1/crawl` answers within a fixed time after the request arrived, waiting in line included: `CRAWL_ANSWER_SECONDS`,
   by default `CRAWL_MAX_SECONDS` + 15, so 165 seconds. Before, slow pages could hold the answer about 95 seconds beyond
@@ -13,6 +13,30 @@
   - A request that waited in line until less than about a third of its crawl time is left gets 429 `busy`.
   - A crawl that is stuck gets 504 `crawl_timed_out`.
   - Jobs (`/v1/jobs`) are not limited this way: nobody waits for them.
+
+## 2.5.9 — Dec 2026
+
+- Fix: when Firecrawl returns a page that can't be read, for example one nested thousands of levels deep, only that page is
+  listed in `failures`. Before, the whole crawl ended in an error and its other pages were lost.
+- Fix: `firecrawl.http_failures_recovered` counts a page only when it was read, and once.
+- The messages of `crawl_error`, `job_error` and `firecrawl_page_unreadable` in the server log are quoted, so a line break in one
+  can't start a line of its own.
+- Fix (`/v1/jobs`): `progress.pages_done` counts a page once. Since 2.5.8 a page that robots.txt refuses or that
+  redirects to another host could count twice.
+
+## 2.5.8 — Dec 2026
+
+- Fix (`mode: "crawl"`): when a queued page is refused by robots.txt or redirects to another host, a link that the page limit
+  had left out is tried in its place, also after a restart. Before, such a crawl could stop below `max_pages`. A page that
+  redirects to another host still counts with `render: "browser"`. When the start URLs are on several hosts and Firecrawl is
+  on, it also counts on pages fetched through Firecrawl, after a restart, and for a link tried in place of another.
+- Fix (`mode: "sitemap"`): sitemaps with a namespace prefix (`<sm:loc>`) or CDATA are read, and every entry of a sitemap index
+  is treated as a sitemap, also when its name does not end in `.xml`. Before, such pages were missing without a notice.
+- Fix: the notice about sitemaps that were not read counts a sitemap once, also when start URLs spell its address differently.
+- Security: `css-what` 8.1.0 is installed instead of 6.2.2, which had three moderate advisories. `domutils` keeps its open
+  advisories until `cheerio` allows a fixed version (SECURITY.md).
+  Changed with it: in `selectors` and `link_selector`, a name that starts with `@`, `{`, `}` or `(` must now be escaped, as
+  CSS asks: `[\\@click]` in JSON, not `[@click]`. Unescaped it is an error: the field is empty or the page fails.
 
 ## 2.5.7 — Dec 2026
 

@@ -1,6 +1,6 @@
 {
   "name": "crawlee-server",
-  "version": "2.5.8",
+  "version": "2.6.0",
   "description": "Self-hosted crawling API: Crawlee for fast bounded crawls, optional Chromium browser mode with device views, structured records with per-field provenance, SSRF-safe.",
   "license": "MIT",
   "type": "module",
@@ -42,6 +42,7 @@
     "zod": "4.6.7"
   },
   "overrides": {
-    "parse5": "8.1.1"
+    "parse5": "8.1.1",
+    "css-what": "8.1.0"
   }
 }
