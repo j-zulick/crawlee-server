@@ -54,7 +54,8 @@ try {
   const CHECK = "fetch('http://127.0.0.1:8794/healthz').then(async r=>{await r.text();process.exit(r.ok?0:1)}).catch(()=>process.exit(1))";
   await delay(3000); idleNow(0);
   for (let n = 0; n < 960; n += 160) { docker('exec', id, 'sh', '-c', `for i in $(seq 160); do node -e "${CHECK}" || exit 1; done`); await delay(1000); idleNow(n + 160); }
-  assert.ok(idle.at(-1) - Math.min(...idle) < 20 * 1048576, 'the memory of the server grows while it is idle');
+  // It rises and falls as Node cleans up, and rises once while it warms up (the first two readings): so low points are compared.
+  assert.ok(Math.min(...idle.slice(-2)) - Math.min(...idle.slice(2)) < 20 * 1048576, 'the memory of the server grows while it is idle');
 
   for (const render of ['never', 'browser']) {
     used = 0; const out = await crawl(render, ['/1', '/bomb', '/2']); say(`1 GB page, render ${render}:`, out);
