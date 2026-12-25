@@ -24,6 +24,7 @@ npm run check                             # syntax check of src/*.mjs, then the 
 | `captures.security.test.mjs` | Tamper (edited, truncated, deleted, swapped bodies; edited metadata), cross-client ownership, 401s, path traversal, no page content in logs or `/healthz` |
 | `browser.test.mjs` | Browser mode: settings, validation, device descriptors, address-guard decisions, the guard proxy (private hosts, ports, rebinding DNS, a real 403) (always run); device views, JavaScript-only listings, private redirect/subresource/WebSocket blocking and browser captures (need Chromium, skipped without it) |
 | `jobs.test.mjs` | Durable jobs: the real server killed and restarted in the middle of a job, damaged journals, limits across restarts, ownership, caps, off by default |
+| `stop-anywhere.test.mjs` | A crawl that ends at each stage (sitemap, map, robots.txt, page, Firecrawl render) because the server stops, its process is killed, its answer is due or its caller leaves; addresses in `not_tried` |
 | `dockerfile.test.mjs` | A failing test fails the image build: the exit code of the test steps in the `Dockerfile` (run with stubs, no Docker) |
 | `fixture-site.mjs` | Helper, not a test: the local site the crawls run against |
 

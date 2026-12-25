@@ -222,9 +222,9 @@ const bound = rec => {
   return Object.assign(rec, cut(rec), { truncated: true });
 };
 
-// Journal lines (docs/JOBS.md): one { seeds, cut, fx, t } once discovery is done, then one { key, fx, links, cut, t, r } per
+// Journal lines (docs/JOBS.md): one { seeds, cut, over, fx, t } once discovery is done, then one { key, fx, links, cut, t, r } per
 // finished page. `cut` holds the keys of links left out for the page limit, `room` their addresses and depths (mode "crawl"
-// only). Drops what cannot be replayed: the first
+// only), `over` those of the pages found beyond the limit. Drops what cannot be replayed: the first
 // damaged line and all after it, because a line leaves out links that an earlier line holds; and a page recorded as a
 // duplicate of a listing whose own page never finished. Dropped pages are fetched again.
 const isObject = v => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -296,6 +296,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const depths = new Map();
   for (const [u, d] of past.flatMap(l => l.links ?? [])) depths.set(keyOf(u), Math.min(d, depths.get(keyOf(u)) ?? d));
   const savedLinks = new Map(depths);   // the depth the journal holds for each link
+  // A key is a tidied address. The report names a page as the caller, the sitemap or the link did: the first spelling is kept.
+  const spelled = new Map(); const spell = url => { const key = keyOf(url); if (!spelled.has(key)) spelled.set(key, url); return key; };
+  for (const u of [...req.start_urls, ...past.slice(0, 1).flatMap(l => [...l.seeds, ...(linksOk(l.over) ? l.over.map(([x]) => x) : [])]), ...past.flatMap(l => [...(l.links ?? []), ...(l.room ?? [])].map(([x]) => x))]) spell(u);
   const savedListings = new Set(past.flatMap(l => listingsIn(l.fx)));
   // Pages the page limit left out: `cut` holds every link or seed skipped for it, `reached` every page that was tried. A menu
   // repeats links to pages that are being fetched or done, and Crawlee skips those for the limit too.
@@ -323,7 +326,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   let lateShortcut = past.some(l => l.shortcut);
   const keys = new Map();   // a menu repeats the same links on every page
   const queued = (url, depth) => {
-    let key = keys.get(url); if (!key) keys.set(url, key = keyOf(url));
+    let key = keys.get(url); if (!key) keys.set(url, key = spell(url));
     const known = depths.get(key); const nearer = known !== undefined && depth < known;
     if (known === undefined || nearer) depths.set(key, depth);
     // Only a page that got its room late can shorten the path to a page that was fetched without following its links.
@@ -495,7 +498,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // Crawlee counts pages per run, so a resumed job gets what is left. Pages skipped by robots.txt never counted.
   const pagesLeft = req.max_pages - new Set(past.slice(1).filter(l => !l.skipped).map(l => l.key)).size;
   let seeds = req.start_urls;
-  const keep = u => wanted(u) && isDetail(u);
+  const keep = u => wanted(u) && isDetail(u); let unlisted = false;
   let mapFellBackToStarts = false; let unreadSitemaps = 0;
   const discover = async () => {
     if (req.mode === 'sitemap') {
@@ -521,14 +524,15 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     }
   };
   if (resumed) { seeds = past[0].seeds; mapFellBackToStarts = !!past[0].starts; unreadSitemaps = Number(past[0].unread) || 0; }
+  else if (report) unlisted = ['sitemap', 'map'].includes(req.mode);   // stopped before it knew its pages: only the start pages are known
   else {
     const found = newPage();
     await current.run({ page: found }, discover);
-    const unique = new Set(); seeds = seeds.filter(u => { const k = keyOf(u); return !unique.has(k) && unique.add(k); });
+    const unique = new Set(); seeds = seeds.filter(u => { const k = spell(u); return !unique.has(k) && unique.add(k); });
     const over = seeds.splice(req.max_pages); const left = over.map(keyOf);
     for (const u of over) leaveOut(keyOf(u), u, 0);
     if (left.length) unreadSitemaps = 0;   // the page limit was reached first, stats.stopped says so
-    await save({ seeds, cut: left, ...roomFor(left), starts: mapFellBackToStarts, ...(unreadSitemaps ? { unread: unreadSitemaps } : {}) }, found);
+    await save({ seeds, cut: left, ...(over.length ? { over: over.map(u => [u, 0]) } : {}), ...roomFor(left), starts: mapFellBackToStarts, ...(unreadSitemaps ? { unread: unreadSitemaps } : {}) }, found);
   }
 
   if (report) {
@@ -799,9 +803,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // Hoisted: also used above for a crawl that was stopped from outside.
   function result() {
   // Every page the crawl knows of is accounted for: read, failed, refused, or listed as not tried.
-  for (const key of reached) if (!settled.has(key)) { const t = troubles.get(key); failures.push({ url: t?.url ?? key, error: t?.error ?? 'not_finished' }); }
+  for (const key of reached) if (!settled.has(key)) { const t = troubles.get(key); failures.push({ url: t?.url ?? spelled.get(key) ?? key, error: t?.error ?? 'not_finished' }); }
   const notTried = [];
-  for (const key of new Set([...seeds.map(keyOf), ...depths.keys(), ...cut])) if (!reached.has(key) && !settled.has(key)) notTried.push({ url: spare.get(key) ?? key, reason: cut.has(key) || stoppedReason === 'max_pages' ? 'page_limit' : stoppedReason ?? 'not_reached' });
+  for (const key of new Set([...seeds.map(keyOf), ...depths.keys(), ...cut])) if (!reached.has(key) && !settled.has(key)) notTried.push({ url: spelled.get(key) ?? key, reason: cut.has(key) || stoppedReason === 'max_pages' ? 'page_limit' : stoppedReason ?? 'not_reached' });
   const missed = notTried.filter(p => p.reason !== 'page_limit').length;
   notTried.sort((a, b) => (a.reason === 'page_limit') - (b.reason === 'page_limit'));   // the list below is cut at 50
   const capNote = [];
@@ -830,6 +834,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       ...(mapFails.length ? [`Firecrawl /v2/map failed for ${mapFails.length} start URL(s) (${[...new Set(mapFails.map(f => f.outcome))].join(', ')}); those sites' URLs were not discovered${mapFellBackToStarts ? ', so only the start URL(s) were crawled, without following links' : ''}.`] : []),
       ...(renderFails.length ? [`Firecrawl failed for ${renderFails.length} page(s) (${[...new Set(renderFails.map(f => f.outcome))].join(', ')}); those pages were not rendered, so JavaScript-built data on them is missing.`] : []),
       ...(unreadSitemaps ? [`${unreadSitemaps} sitemap(s) or more were not read, or not to their end (at most ${MAX_SITEMAPS} per start URL and 5 MB each, same site only, not packed, and only if the site answers without an error or redirect); pages listed only there were not discovered.`] : []),
+      ...(unlisted ? ['The crawl ended while the list of pages was still being made, so only the start pages are named; other pages of the site are missing here.'] : []),
       ...(givenUp ? [`The answer was due, so ${givenUp} page(s) still being read were given up; they are listed under failures as not_finished.`] : []),
       ...(fcStats.budget_skips ? [`${fcStats.budget_skips} page(s) were not rendered because the limit of ${policy.firecrawl.maxRendersPerCrawl} renders per crawl was reached; JavaScript-built data on them is missing.`] : []),
       ...(missed ? [`${missed} page(s) were not tried before the crawl ended (${stoppedReason ?? 'not_reached'}); they are listed under not_tried.`] : []),
