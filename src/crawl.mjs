@@ -535,6 +535,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     await save({ seeds, cut: left, ...(over.length ? { over: over.map(u => [u, 0]) } : {}), ...roomFor(left), starts: mapFellBackToStarts, ...(unreadSitemaps ? { unread: unreadSitemaps } : {}) }, found);
   }
 
+  let userAgent = null;   // of the browser; result() names it, so it is declared before the report of a stopped crawl
   if (report) {
     for (const [key, url] of report.open) { reached.add(key); settled.add(key); failures.unshift({ url, error: 'not_finished' }); givenUp++; }
     stoppedReason = report.stopped;
@@ -546,7 +547,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const messageOf = error => (error instanceof UrlRefused ? error.reason : String(error?.message || error).split('\n')[0].slice(0, 160));
   const retryLater = ({ request }, error) => { troubles.set(request.uniqueKey, { url: request.url, error: messageOf(error) }); onPage(request.uniqueKey); };
   // render=browser: the same queue, limits, robots.txt and extraction, fetched by Chromium as the chosen device.
-  let userAgent = null; let guardProxy = null; const httpClient = releasableClient();
+  let guardProxy = null; const httpClient = releasableClient();
   const browserCrawler = async () => {
     guardProxy = new GuardProxy(policy);
     const kit = await loadBrowserKit(policy.browser, req.device, await guardProxy.start());
