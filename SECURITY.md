@@ -21,7 +21,7 @@ crawl's process. The child gets the crawl settings over a private channel, not i
 ## Browser mode (2.3.0)
 
 In `render=browser` the page decides what Chromium fetches. Since 2.3.1 all of Chromium's connections, loopback
-included, go through a guard proxy in the server process, which checks each host and port before connecting and
+included, go through a guard proxy in the crawl's own process, which checks each host and port before connecting and
 resolves DNS itself, so redirect hops, WebSocket tunnels and rebinding DNS answers cannot reach a private address. Every
 request is also checked by `page.route()`, and every requested URL again after the load; any non-public hop refuses the
 page and nothing from it is returned or stored. WebSockets are closed, service workers blocked and WebRTC limited to

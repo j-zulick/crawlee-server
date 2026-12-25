@@ -1,5 +1,6 @@
 // The built -browser image, run with the limits it is deployed with (deploy/komodo/compose.browser.yaml: 2 GB of memory, no swap
-// here): a 1 MB page that unpacks to 1 GB must not end the container, and a container that is stopped answers its crawl first.
+// here): idle, its own memory stays level; a 1 MB page that unpacks to 1 GB must not end the container; and a container that is stopped
+// answers its crawl first.
 // Needs Docker on Linux with cgroup v2, so it is no part of `npm test`: node test/image-limits.mjs <image>
 import http from 'node:http';
 import zlib from 'node:zlib';
@@ -45,6 +46,16 @@ try {
   assert.equal(Number(read('memory.max')), 2 * GB);
   let used = 0; (async () => { while (watching) { const all = Number(read('memory.current')), cache = Number(/^inactive_file (\d+)$/m.exec(read('memory.stat'))?.[1] ?? 0); if (all) used = Math.max(used, all - cache); await delay(50); } })();
   const begun = () => docker('inspect', '-f', '{{.RestartCount}} {{.State.StartedAt}} {{.State.OOMKilled}}', id); const first = begun(); assert.match(first, /^0 .* false$/);
+
+  // Nothing to do but health checks, as many as in 8 hours: the server's own memory (anon) must not grow. Docker's figure also counts
+  // files that the checks read again and again (active_file), which the kernel gives back when memory is needed.
+  const split = () => Object.fromEntries(['anon', 'active_file', 'inactive_file', 'slab'].map(k => [k, Number(new RegExp(`^${k} (\\d+)$`, 'm').exec(read('memory.stat'))?.[1])]));
+  const idle = []; const idleNow = n => { const m = split(); idle.push(m.anon); console.log(`idle after ${n} health checks:`, Object.entries({ docker: Number(read('memory.current')) - m.inactive_file, ...m }).map(([k, v]) => `${k} ${mb(v)}`).join(', ')); };
+  const CHECK = "fetch('http://127.0.0.1:8794/healthz').then(async r=>{await r.text();process.exit(r.ok?0:1)}).catch(()=>process.exit(1))";
+  await delay(3000); idleNow(0);
+  for (let n = 0; n < 960; n += 160) { docker('exec', id, 'sh', '-c', `for i in $(seq 160); do node -e "${CHECK}" || exit 1; done`); await delay(1000); idleNow(n + 160); }
+  // It rises and falls as Node cleans up, and rises once while it warms up (the first two readings): so low points are compared.
+  assert.ok(Math.min(...idle.slice(-2)) - Math.min(...idle.slice(2)) < 20 * 1048576, 'the memory of the server grows while it is idle');
 
   for (const render of ['never', 'browser']) {
     used = 0; const out = await crawl(render, ['/1', '/bomb', '/2']); say(`1 GB page, render ${render}:`, out);
