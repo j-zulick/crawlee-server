@@ -17,7 +17,7 @@ const MB = 1048576;
 const MAX_STOPS = 8;             // after this many the crawl ends with what it has
 const REPORT_MS = 2_000;         // kept free before an answer is due, to stop the process and make the report
 const CLEAN_UP_MS = 5_000;       // for closing the browser after the answer
-const MAX_REPORT_BYTES = 200 * MB;
+const MAX_REPORT_BYTES = 40 * MB;   // of finished pages in one crawl: the server holds them, and must not be filled either
 const NO_ANSWER_DUE_MS = 300_000;   // a job may take this much longer than its time budget
 const PAGE_ERRORS = { stalled: 'page_stalled', memory: 'page_out_of_memory', crashed: 'page_crashed' };
 
@@ -53,7 +53,7 @@ const revive = e => {
 // 'server_stopping' the crawl answers at once with the pages it has; with any other reason its answer is not wanted (null).
 export function isolated(limits) {
   // One process. -> { out } | { error } | { why, open }: why it ended early, and the pages it was reading (key -> URL).
-  async function attempt(request, { journal, until, signal, onLine, gone }) {
+  async function attempt(request, { journal, until, signal, onLine, gone, room }) {
     const home = await mkdtemp(join(tmpdir(), 'crawl-'));
     const child = fork(CHILD, { stdio: ['ignore', 'pipe', 'pipe', 'ipc'], serialization: 'advanced', execArgv: [`--max-old-space-size=${Math.floor(limits.memoryBytes * 0.7 / MB)}`], env: { ...process.env, CRAWL_TOKEN: undefined, TMPDIR: home } });
     const exited = new Promise(r => { child.once('exit', (code, sig) => r({ code, sig })); child.once('error', () => r({ code: null, sig: null })); });
@@ -62,7 +62,7 @@ export function isolated(limits) {
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', text => { for (const line of text.split('\n')) if (line.trim() && ++printed <= 200) console.error('crawl_log', JSON.stringify(line.slice(0, 300))); });
     let kids = [];
     const stop = () => { for (const pid of new Set([...family(child.pid ?? 0), ...kids])) if (pid) try { process.kill(pid, 'SIGKILL'); } catch {} };
-    const open = new Map(); let timers = []; let onAbort; let bytes = 0;
+    const open = new Map(); let timers = []; let onAbort;
     try {
       return await new Promise(resolve => {
         let heard = Date.now(); let done = false;
@@ -76,8 +76,8 @@ export function isolated(limits) {
           if (m.open) open.set(...m.open);
           else if (m.shut) open.delete(m.shut);
           else if (m.line) {
-            bytes += m.line.length; const line = JSON.parse(m.line); if (line.key) open.delete(line.key);
-            if (bytes > MAX_REPORT_BYTES) return cut('memory');
+            room.left -= Buffer.byteLength(m.line); if (room.left < 0) return cut('report_full');   // the page stays open: it is reported as unfinished
+            const line = JSON.parse(m.line); if (line.key) open.delete(line.key);
             Promise.resolve(onLine(line)).catch(() => {}).then(() => child.connected && child.send({ saved: m.n }, () => {}));
           } else if (m.replace) Promise.resolve(onLine(null, JSON.parse(m.replace))).then(() => child.connected && child.send({ saved: m.n }, () => {}), e => cut(e));
           else if (m.out) end({ out: JSON.parse(m.out) });
@@ -106,25 +106,26 @@ export function isolated(limits) {
     const started = Date.now(); const crawlId = journal?.crawlId ?? randomUUID(); let lines = [...(journal?.lines ?? [])];
     const until = Number.isFinite(answerBy) ? answerBy - REPORT_MS : started + policy.maxSeconds * 1000 + NO_ANSWER_DUE_MS;
     const onLine = async (line, all) => { if (all) { lines = all; await journal?.replace(all); } else { lines.push(line); await journal?.append(line); } };
+    const room = { left: MAX_REPORT_BYTES - lines.reduce((n, l) => n + Buffer.byteLength(JSON.stringify(l)), 0) };
     const cleaned = []; let concurrency;
     const report = (stopped, open = new Map()) => runCrawl(body, policy, { clientId, journal: { crawlId, lines, replace: async () => {}, append: async () => {} }, report: { stopped, open } });
     try {
       for (let stops = 1; ; stops++) {
-        const r = await attempt({ body: concurrency ? { ...body, concurrency } : body, policy, clientId, answerBy: Number.isFinite(answerBy) ? answerBy : null }, { journal: { crawlId, lines }, until, signal, onLine, gone: p => cleaned.push(p) });
+        const r = await attempt({ body: concurrency ? { ...body, concurrency } : body, policy, clientId, answerBy: Number.isFinite(answerBy) ? answerBy : null }, { journal: { crawlId, lines }, until, signal, onLine, room, gone: p => cleaned.push(p) });
         if (r.out) return r.out;
         if (r.error) throw revive(r.error);
         if (r.why instanceof Error) throw r.why;
         if (r.why === 'unwanted') return null;
         if (!PAGE_ERRORS[r.why]) return await report(r.why, r.open);
         console.error('crawl_stopped', r.why, r.open.size);
-        // One page was being read: it is the cause, and is reported. With several the next process reads one at a time.
+        // One page was being read: it is the cause, and is reported. With several the next processes read one at a time.
         const suspects = r.open.size;
         if (suspects === 1) {
           const [[key, url]] = r.open; const last = lines.at(-1);
           await onLine({ key, links: [], fx: [['failure', { url, error: PAGE_ERRORS[r.why] }]], t: Date.now() - started, r: last?.r ?? 0 });
           r.open.clear();
         }
-        concurrency = r.open.size > 1 ? 1 : undefined;
+        if (suspects > 1) concurrency = 1;
         await Promise.all(cleaned);   // the next process needs the memory of this one
         if (!suspects || stops >= MAX_STOPS || until - Date.now() < 15_000) return await report(r.why, r.open);
       }

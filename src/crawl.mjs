@@ -208,6 +208,7 @@ const keyOf = url => new QueuedRequest({ url }).uniqueKey;
 const STOPS = {
   stalled: 'A page hung the crawl, which was stopped; the pages read before are returned.',
   memory: 'The crawl used too much memory and was stopped; the pages read before are returned.',
+  report_full: 'The pages read reached 40 MB, the most one answer holds, so the crawl was stopped; the pages read before are returned.',
   crashed: 'The crawl ended unexpectedly; the pages read before are returned.',
   server_stopping: 'The server is restarting, so the crawl was stopped; the pages read before are returned.',
 };
@@ -634,11 +635,11 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       }
       // Crawlee throws for 5xx, 401, 403 and 429, but hands over a 404 or 410 like any page. Its HTML is an error page, not
       // a record. Firecrawl can still get the real page where plain HTTP could not.
+      // The fast parser adds no <body> to a page that leaves it out, which HTML allows. Such a page is parsed like a browser does.
+      if (/html/.test(contentType.type) && !$('body').length) $ = load(body);
       const rendered = needsRender($, finalUrl) ? await render(finalUrl) : null;
       if (httpError && !rendered) { note('failure', { url: finalUrl, error: httpError }); return; }
       countPage();
-      // The fast parser adds no <body> to a page that leaves it out, which HTML allows. Such a page is parsed like a browser does.
-      if (!rendered && /html/.test(contentType.type) && !$('body').length) $ = load(body);
       let page$ = $, pageUrl = finalUrl, via = 'http', source = null;
       if (rendered) { page$ = rendered.$; pageUrl = rendered.finalUrl; via = 'firecrawl'; source = rendered.source; }
       else if (req.capture && raw) {

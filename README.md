@@ -93,6 +93,7 @@ rendered, blocked pages recovered, failures), a `browser` block in browser mode 
 requests blocked by the address guard) and `limitations`. A page that answers with an HTTP error (404, for example) is a
 failure, never a record. `stats.stopped` is `max_pages` when the page limit left a page the crawl had found untried,
 `time_budget` when time ran out, `stalled`, `memory` or `crashed` when the crawl broke down and could not go on,
+`report_full` when the pages read reached 40 MB,
 `server_stopping` when the server was stopped, and otherwise `null`. A page still being read when the answer was due is a failure with the
 error `not_finished`. A page that hung or overfilled the crawl's process is a failure too (`page_stalled`,
 `page_out_of_memory`, `page_crashed`), and the other pages are still read.

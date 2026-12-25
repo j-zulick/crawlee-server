@@ -139,6 +139,29 @@ describe('one process per crawl', { concurrency: 3 }, () => {
     if (process.platform === 'linux') { assert.ok(seen, 'the browser was running'); await until(() => !browsers(), 'the browser is gone', 15_000); }
   });
 
+  test('a site of many huge pages does not fill the server: the crawl ends with the pages that fit', async t => {
+    const title = '\u4e2d'.repeat(900_000); const all = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`/p${i}`, `<html><head><title>${title}</title></head><body>x</body></html>`]));
+    const s = await site(t, { '/': ok + Object.keys(all).map(p => `<a href="${p}">x</a>`).join(''), ...all }); const a = await api(t);
+    let worst = 0; let on = true; const poll = (async () => { while (on) { const from = Date.now(); await a.health(); worst = Math.max(worst, Date.now() - from); await delay(50); } })();
+    const out = await a.crawl({ start_urls: [s.base + '/'], max_pages: 100 }); on = false; await poll;
+    assert.deepEqual([out.code, out.status, out.stats.stopped], [200, 'partial', 'report_full']); assert.ok(out.records.length > 5 && JSON.stringify(out).length < 45_000_000);
+    assert.equal(new Set([...paths(out.records), ...paths(out.failures), ...paths(out.not_tried)]).size, 1 + 80 - Math.max(0, out.stats.not_tried - 50)); assert.ok(worst < 1000, `/healthz took ${worst} ms`);
+  });
+
+  test('several pages that hang the crawl cost one stop each once they are read one at a time', async t => {
+    const good = Array.from({ length: 5 }, (_, i) => '/ok' + i); const s = await site(t, { '/b1': STALLS, '/b2': STALLS, '/b3': STALLS, ...Object.fromEntries(good.map(p => [p, ok])) }); const a = await api(t, { CRAWL_STALL_SECONDS: '6' });
+    const out = await a.crawl({ mode: 'page', concurrency: 3, start_urls: ['/b1', '/b2', '/b3', ...good].map(p => s.base + p) });
+    assert.deepEqual([paths(out.records), out.failures.map(f => f.error), out.not_tried], [good, Array(3).fill('page_stalled'), []]); assert.ok(s.hits.filter(h => h.startsWith('/b')).length <= 6, String(s.hits));
+  });
+
+  test('what callers and the check after a deploy read: fetched_via, text and the outcome of a failed render', async t => {
+    const spa = '<html><body><div id="root"></div><script>1</script></body></html>'; const s = await site(t, { '/js': spa, '/bad': spa });
+    const fc = http.createServer((q, r) => { let b = ''; q.on('data', c => { b += c; }).on('end', () => { const { url } = JSON.parse(b); if (url.endsWith('/bad')) { r.statusCode = 500; return r.end(); } r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ success: true, data: { rawHtml: ok, metadata: { url, statusCode: 200 } } })); }); }).listen(0, '127.0.0.1');
+    await once(fc, 'listening'); t.after(() => { fc.closeAllConnections(); fc.close(); });
+    const out = await (await api(t, { FIRECRAWL_URL: `http://127.0.0.1:${fc.address().port}` })).crawl({ mode: 'page', start_urls: [s.base + '/js', s.base + '/bad'] });
+    const js = out.records.find(r => r.url.endsWith('/js')); assert.deepEqual([js.fetched_via, js.text.startsWith('word word'), out.firecrawl.failures], ['firecrawl', true, [{ url: s.base + '/bad', outcome: 'http_500' }]]);
+  });
+
   test('errors keep their meaning, and answer_seconds is checked', async t => {
     const a = await api(t);
     assert.deepEqual(await a.crawl({ start_urls: [] }), { code: 400, error: 'start_urls_1_to_10' });
@@ -220,6 +243,12 @@ describe('every page is accounted for', { concurrency: 4 }, () => {
     const s = await site(t, { '/with': `<!doctype html><title>t</title><body><p>${words}</p></body>`, '/without': `<!doctype html><title>t</title><p>${words}</p>` });
     const out = await runCrawl({ mode: 'page', start_urls: [s.base + '/with', s.base + '/without'] }, policy());
     assert.equal(out.records.length, 2); assert.ok(out.records[0].text.length > 1000); assert.equal(out.records[0].text, out.records[1].text);
+  });
+
+  test('a page without a <body> tag that can be read is not sent to Firecrawl', async t => {
+    const s = await site(t, { '/': `<!doctype html><title>t</title><p>${words}</p><script>1</script>` }); let asked = 0;
+    const out = await runCrawl({ mode: 'page', start_urls: [s.base + '/'] }, policy({ FIRECRAWL_URL: 'http://127.0.0.1:1' }), { firecrawlFetcher: async () => { asked++; throw Error('down'); } });
+    assert.deepEqual([asked, out.status, out.records[0].fetched_via], [0, 'ok', 'http']);
   });
 
   test('a page can name a property "constructor"', async t => {
