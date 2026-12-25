@@ -180,7 +180,7 @@ The reference deployment runs as a Komodo stack with a pinned image tag (see [DE
 ## Security
 
 - Bind it to localhost or a private network; `/healthz` is the only route without the token. It shows the version, the
-  settings in use, the crawl counts and memory in MB, nothing about what was crawled.
+  settings in use, the crawl counts and memory in MB, when Firecrawl last rendered a page and why it last failed to, and nothing else about what was crawled.
 - Container: read-only filesystem, no Linux capabilities, memory/CPU/process limits (see `compose.yaml`). The
   `-browser` image needs 2 GB, 1 GB of shared memory and an init process; the light image stays at 768 MB.
 - Report issues privately: [SECURITY.md](SECURITY.md).

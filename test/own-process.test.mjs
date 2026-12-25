@@ -154,6 +154,13 @@ describe('one process per crawl', { concurrency: 3 }, () => {
     assert.deepEqual([paths(out.records), out.failures.map(f => f.error), out.not_tried], [good, Array(3).fill('page_stalled'), []]); assert.ok(s.hits.filter(h => h.startsWith('/b')).length <= 6, String(s.hits));
   });
 
+  test('pages that fill the memory among good ones: only they are lost', async t => {
+    const big = '<html><body>' + '<br>'.repeat(5_000_000); const good = Array.from({ length: 5 }, (_, i) => '/ok' + i); const bad = ['/b0', '/b1', '/b2', '/b3', '/b4'];
+    const s = await site(t, Object.fromEntries([...good.map(p => [p, ok]), ...bad.map(p => [p, big])])); const a = await api(t, { CRAWL_MEMORY_MB: '400', CRAWL_STALL_SECONDS: '15' });
+    const out = await a.crawl({ mode: 'page', concurrency: 1, start_urls: good.flatMap((p, i) => [p, bad[i]]).map(p => s.base + p) });
+    assert.deepEqual([paths(out.records), paths(out.failures), out.not_tried], [good, bad, []]);
+  });
+
   test('what callers and the check after a deploy read: fetched_via, text and the outcome of a failed render', async t => {
     const spa = '<html><body><div id="root"></div><script>1</script></body></html>'; const s = await site(t, { '/js': spa, '/bad': spa });
     const fc = http.createServer((q, r) => { let b = ''; q.on('data', c => { b += c; }).on('end', () => { const { url } = JSON.parse(b); if (url.endsWith('/bad')) { r.statusCode = 500; return r.end(); } r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ success: true, data: { rawHtml: ok, metadata: { url, statusCode: 200 } } })); }); }).listen(0, '127.0.0.1');

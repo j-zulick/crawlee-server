@@ -110,7 +110,7 @@ export function isolated(limits) {
     const cleaned = []; let concurrency;
     const report = (stopped, open = new Map()) => runCrawl(body, policy, { clientId, journal: { crawlId, lines, replace: async () => {}, append: async () => {} }, report: { stopped, open } });
     try {
-      for (let stops = 1; ; stops++) {
+      for (let stops = 0, again = 0; ;) {
         const before = lines.length;
         const r = await attempt({ body: concurrency ? { ...body, concurrency } : body, policy, clientId, answerBy: Number.isFinite(answerBy) ? answerBy : null }, { journal: { crawlId, lines }, until, signal, onLine, room, gone: p => cleaned.push(p) });
         if (r.out) return r.out;
@@ -122,7 +122,8 @@ export function isolated(limits) {
         // One page was being read: it is the cause, and is reported. Memory can also have been filled by the pages before it, so
         // when the process had read others, that page gets a process of its own first. With several the next processes read one at a time.
         const suspects = r.open.size;
-        const sure = r.why === 'stalled' || lines.length === before;
+        const sure = r.why === 'stalled' || !lines.slice(before).some(l => l.key);
+        if (suspects === 1 && !sure) again++; else stops++;
         if (suspects === 1 && sure) {
           const [[key, url]] = r.open; const last = lines.at(-1);
           await onLine({ key, links: [], fx: [['failure', { url, error: PAGE_ERRORS[r.why] }]], t: Date.now() - started, r: last?.r ?? 0 });
@@ -130,7 +131,7 @@ export function isolated(limits) {
         }
         if (suspects > 1 || !sure) concurrency = 1;
         await Promise.all(cleaned);   // the next process needs the memory of this one
-        if (!suspects || stops >= MAX_STOPS || until - Date.now() < 15_000) return await report(r.why, r.open);
+        if (!suspects || Math.max(stops, again) >= MAX_STOPS || until - Date.now() < 15_000) return await report(r.why, r.open);
       }
     } finally { after(Promise.all(cleaned)); }
   };
