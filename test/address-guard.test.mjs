@@ -130,7 +130,7 @@ for (const [what, checkMs, connectionMs, error] of [
 
 test('a redirect on the same site whose name is not looked up in time says so', { timeout: 90_000 }, async t => {
   let hop = false; const { policy } = await setUp(t, { answers: { 'slow.test': [PUBLIC] }, page: r => { hop = r.url === '/'; return hop ? { status: 302, headers: { location: '/x', connection: 'close' } } : { status: 404, headers: { connection: 'close' } }; } }); const own = policy.resolver;
-  policy.resolver = (...args) => (hop && !/address-guard|preNavigationHooks/.test(new Error().stack) ? new Promise(() => {}) : own(...args));
+  policy.resolver = (...args) => (hop && !/address-guard\.mjs|preNavigationHooks/.test(new Error().stack) ? new Promise(() => {}) : own(...args));
   const r = await crawl(policy, { mode: 'page', start_urls: ['http://slow.test/'] });
   assert.deepEqual(r.failures.map(f => f.error), ['Navigation timed out after 20 seconds: the name lookup took too long']);
 });
