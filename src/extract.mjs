@@ -111,7 +111,7 @@ export function readMicrodata($) {
 
 function readItem($, $scope, depth = 0) {
   const type = clean($scope.attr('itemtype')) || '';
-  const props = {};
+  const props = Object.create(null);   // a page can name a property `constructor`
   $scope.find('[itemprop]').each((_, el) => {
     const $p = $(el);
     // only direct properties of this scope
@@ -181,12 +181,22 @@ function selectorValue($, sel) {
   return clean($e.text());
 }
 
+// Like .remove(), which goes through all siblings again for every element: a page with 100,000 of them took minutes.
+export function removeAll(found) {
+  const gone = new Set(found.toArray());
+  for (const parent of new Set([...gone].map(n => n.parent))) {
+    const kept = parent.children.filter(n => !gone.has(n));
+    kept.forEach((n, i) => { n.prev = kept[i - 1] ?? null; n.next = kept[i + 1] ?? null; }); parent.children = kept;
+  }
+}
+
 // Body text with a space between elements, so adjacent blocks don't fuse ("VIN: X…Blue").
 export function blockText($, root = 'body') {
-  const $c = $(root).first().clone();
-  $c.find('script,style,noscript,template').remove();
-  $c.find('*').each((_, e) => { $c.find(e).append(' '); });
-  return clean($c.text()) || '';
+  const parts = [];
+  const skip = new Set(['script', 'style', 'noscript', 'template']);
+  const walk = nodes => { for (const n of nodes) { if (n.type === 'text') parts.push(n.data); else if (n.children && n.type !== 'comment' && !skip.has(n.name)) { walk(n.children); if (n.attribs) parts.push(' '); } } };
+  walk($(root).first().toArray());
+  return clean(parts.join('')) || '';
 }
 
 function labelled(text, re) {
@@ -297,7 +307,7 @@ export function extractGeneric($, url, { now = () => new Date(), maxText = 4000,
   const mprod = md.find(i => /schema\.org\/(Product|Book)/i.test(i.type));
   const moffer = mprod ? mdGet(mprod, 'offers') : null;
   const $c = $.root().clone();
-  $c.find('script,style,noscript,nav,footer,header,svg,form').remove();
+  removeAll($c.find('script,style,noscript,nav,footer,header,svg,form'));
   const text = clean(($c.find('main, article, [role=main]').first().text() || $c.find('body').text() || '')) || '';
   const meta = n => clean($(`meta[name="${n}"], meta[property="${n}"]`).attr('content'));
   const priceRaw = first(offer.price, offer.priceSpecification?.price, typeof moffer === 'object' && moffer ? mdGet(moffer, 'price') : null, meta('product:price:amount'));

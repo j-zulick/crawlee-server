@@ -10,8 +10,8 @@ import { checkUrl, UrlRefused } from './ssrf.mjs';
 import { load } from 'cheerio';
 import { extractVehicle, extractGeneric, looksLikeListing } from './extract.mjs';
 import { capturePolicy, storeFor, captureResponse } from './capture.mjs';
-import { Firecrawl, firecrawlPolicy, looksClientRendered } from './firecrawl.mjs';
-import { browserPolicy, loadBrowserKit, PageGuard, GuardProxy, DEVICE_NAMES } from './browser.mjs';
+import { Firecrawl, firecrawlPolicy, looksClientRendered, textUpTo } from './firecrawl.mjs';
+import { browserPolicy, loadBrowserKit, PageGuard, GuardProxy, DEVICE_NAMES, NOT_PUBLIC } from './browser.mjs';
 
 log.setLevel(process.env.CRAWL_LOG_LEVEL === 'debug' ? LogLevel.DEBUG : LogLevel.WARNING);
 
@@ -98,7 +98,7 @@ async function sitemapUrls(startUrl, policy, cap, keep, fetcher = fetch, maps, o
       await checkUrl(sm, policy);
       const res = await fetcher(sm, { redirect: 'manual', signal: AbortSignal.timeout(Math.max(1, Math.min(15_000, until - Date.now()))), headers: { 'user-agent': policy.userAgent } });
       if (!res.ok) continue;
-      const text = await res.text(); const xml = text.slice(0, 5_000_000);
+      const text = await textUpTo(res, 15_000_000); const xml = text.slice(0, 5_000_000);
       if (text.length === xml.length && /<([\w-]{1,30}:)?(urlset|sitemapindex|loc)\b/i.test(xml)) { maps.read.add(sm); unread.delete(sm); }   // else cut, packed or no sitemap
       // <loc> without a prefix or with the root element's own; <image:loc> is not a page. No part of the pattern can run past
       // the next `<`, so its time grows with the length of the text only.
@@ -143,6 +143,15 @@ export class LimitedClient extends ImpitHttpClient {
   }
 }
 
+// A page is read up to this many bytes, unpacked: a small packed page can hold gigabytes.
+const MAX_PAGE_BYTES = 25_000_000;
+function bounded(response) {
+  if (!response.body) return response;
+  let size = 0;
+  const limit = new TransformStream({ transform(chunk, out) { size += chunk.length; if (size > MAX_PAGE_BYTES) out.error(new Error('page_too_large')); else out.enqueue(chunk); } });
+  return new ResponseWithUrl(response.body.pipeThrough(limit), response);
+}
+
 // Node keeps an abort signal, with the whole crawl behind it, for as long as it has a listener. Requests here get a signal of
 // their own, also for their time limit; release() cuts the links to Crawlee's signals and the timers when the crawl is over,
 // and ends what is still downloading: a robots.txt, for example, can outlast the page that asked for it. A page that ran out
@@ -157,7 +166,7 @@ export function releasableClient(client = new LimitedClient()) {
       const timer = timeoutMillis && setTimeout(() => own.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), timeoutMillis).unref();
       signal?.addEventListener('abort', abort, { once: true });
       links.add(() => { clearTimeout(timer); signal?.removeEventListener('abort', abort); own.abort(); });
-      return client.sendRequest(request, { ...options, signal: own.signal });
+      return bounded(await client.sendRequest(request, { ...options, signal: own.signal }));
     },
     release() { released = true; for (const cut of links) cut(); links.clear(); },
   };
@@ -196,7 +205,22 @@ export async function checkStarts(startUrls, policy) {
 
 const keyOf = url => new QueuedRequest({ url }).uniqueKey;
 
+const STOPS = {
+  stalled: 'A page hung the crawl, which was stopped; the pages read before are returned.',
+  memory: 'The crawl used too much memory and was stopped; the pages read before are returned.',
+  report_full: 'The pages read reached 40 MB, the most one answer holds, so the crawl was stopped; the pages read before are returned.',
+  crashed: 'The crawl ended unexpectedly; the pages read before are returned.',
+  server_stopping: 'The server is restarting, so the crawl was stopped; the pages read before are returned.',
+};
+const MAX_LINK = 8_000;   // characters
 const GRACE_MS = 15_000; const END_MS = 5_000;
+
+// One page must not fill the report: in a record of more than a million characters every text is cut, and the record says so.
+const bound = rec => {
+  if (JSON.stringify(rec).length <= 1_000_000) return rec;
+  const cut = v => (typeof v === 'string' ? v.slice(0, 5_000) : Array.isArray(v) ? v.slice(0, 50).map(cut) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cut(x)])) : v);
+  return Object.assign(rec, cut(rec), { truncated: true });
+};
 
 // Journal lines (docs/JOBS.md): one { seeds, cut, fx, t } once discovery is done, then one { key, fx, links, cut, t, r } per
 // finished page. `cut` holds the keys of links left out for the page limit, `room` their addresses and depths (mode "crawl"
@@ -224,7 +248,9 @@ export function usableLines([seeds, ...rest]) {
   return [seeds, ...pages.filter(l => l.fx.every(e => e[0] !== 'duplicate' || listings.has(e[1])))];
 }
 
-export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fetcher = fetch, firecrawlFetcher = fetch, clientId = null, journal = null, answerBy = Infinity, after = () => {} } = {}) {
+// onPage(key, url) tells which page is being read, onPage(key) that it no longer is. `report` { stopped, open }: read nothing, only
+// make the report of a crawl that was stopped from outside, from its journal and the pages that were open then (key -> URL).
+export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fetcher = fetch, firecrawlFetcher = fetch, clientId = null, journal = null, answerBy = Infinity, after = () => {}, onPage = () => {}, report = null } = {}) {
   const req = validateRequest(reqBody, policy);
   const past = usableLines(journal?.lines ?? []);
   const resumed = past.length > 0;
@@ -237,7 +263,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   let ended = false; let givenUp = 0;
   const over = new AbortController();   // ends Firecrawl renders, also those that wait for a place
   // A resumed job passed this check when it started; every page is checked again before it is fetched.
-  if (!resumed) await checkStarts(req.start_urls, policy);
+  if (!resumed && !report) await checkStarts(req.start_urls, policy);
   const hosts = new Set(req.start_urls.map(u => new URL(u).hostname.toLowerCase()));
   const include = req.include.map(globToRe); const exclude = req.exclude.map(globToRe);
   const onSite = u => hosts.has(new URL(u).hostname.toLowerCase());
@@ -259,7 +285,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     refused: f => refused.push(f),
     render_failed: f => fcStats.failures.push(f),
     not_stored: (reason, url) => (cap.notStored[reason] ??= []).push(url),
-    record: (rec, key) => { records.push(rec); if (key) byKey.set(key, rec); },
+    record: (rec, key) => { records.push(bound(rec)); if (key) byKey.set(key, rec); },
     duplicate: (key, url) => { run.duplicates++; byKey.get(key).duplicate_urls.push(url); },
   };
   // What the page being handled has added so far. `links` maps each link it queued to { url, times }: Crawlee refuses links
@@ -275,6 +301,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // repeats links to pages that are being fetched or done, and Crawlee skips those for the limit too.
   const cut = new Set(past.flatMap(l => l.cut ?? [])); const savedCut = new Set(cut);
   const reached = new Set(past.slice(1).map(l => l.key));
+  // For the account of every known page at the end: `settled` pages are done, and what became of them is known. `troubles` holds
+  // the last error of a page that is to be tried again.
+  const settled = new Set(reached); const troubles = new Map();
   // The address of each left-out link, for giveRoom() below. Its depth is in `depths`, always the smallest one known.
   const spare = new Map();
   const leaveOut = (key, url, depth) => { cut.add(key); if (req.mode !== 'crawl') return; if (!spare.has(key)) spare.set(key, url); if (!(depths.get(key) <= depth)) depths.set(key, depth); };
@@ -329,6 +358,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     try {
       await Promise.race([work, pagesEnded, ...(limitSecs ? [new Promise((_, reject) => { timer = setTimeout(() => { attempt.late = true; reject(new Error(`requestHandler timed out after ${limitSecs} seconds`)); }, limitSecs * 1000); })] : [])]);
     } catch (e) { attempt.late = true; work.catch(() => {}); throw e; } finally { clearTimeout(timer); }
+    settled.add(key);
     if (!journal) { open.delete(key); inFlight.delete(key); return; }
     open.delete(key);
     // A link already in a saved line is not saved again, or every page would repeat the site's menu.
@@ -363,11 +393,20 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     const source = req.capture ? { bytes: Buffer.from(r.html, 'utf8'), url: finalUrl, requested_url: url, fetched_at: new Date(), http_status: r.status_code, content_type: 'text/html; charset=utf-8', rendered: true } : null;
     return { $: load(r.html), finalUrl, source };
   };
-  const linksFrom = ($, pageUrl) => {
-    const out = new Set();
-    $(req.link_selector).each((_, el) => { const h = $(el).attr('href'); if (!h) return; try { const u = new URL(h, pageUrl); u.hash = ''; if (['http:', 'https:'].includes(u.protocol) && wanted(u.href)) out.add(u.href); } catch {} });
+  // The addresses a page links to, each once: a page can repeat a link thousands of times.
+  const hrefsFrom = ($, pageUrl) => {
+    const texts = new Set(); $(req.link_selector).each((_, el) => { const h = el.attribs?.href; if (h) texts.add(h); });
+    let base = pageUrl; const given = $('base').attr('href'); if (given && URL.canParse(given, pageUrl)) base = new URL(given, pageUrl).href;
+    const out = new Set(); let long = 0;
+    for (const h of texts) {
+      if (h.length > MAX_LINK) { long++; continue; }
+      if (!URL.canParse(h, base)) continue;
+      const u = new URL(h, base); u.hash = ''; if (['http:', 'https:'].includes(u.protocol)) out.add(u.href);
+    }
+    if (long) note('add', 'skipped', 'too_long', long);
     return [...out];
   };
+  const linksFrom = ($, pageUrl) => hrefsFrom($, pageUrl).filter(wanted);
   // Captures are stored for pages that yield a record. Problems never fail the crawl; they become limitations.
   const store = req.capture ? storeFor(policy.capture) : null;
   if (store) cap.problem = await store.problem() ?? (cap.notStored.write_failed || cap.notStored.unavailable ? 'capture_write_failed' : null);
@@ -425,6 +464,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     };
     const store = current.getStore()?.page;
     if (reason === 'limit') { const k = request.uniqueKey ?? keyOf(request.url); leaveOut(k, request.url, depths.get(k) ?? 0); store?.cut.add(k); }
+    if (reason !== 'limit') settled.add(request.uniqueKey ?? keyOf(request.url));
     if (store) {
       const link = store.links.get(keyOf(request.url));
       if (link && reason === 'limit') link.times--; else if (link) { link.times = 0; link.nearer = false; }
@@ -491,8 +531,16 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     await save({ seeds, cut: left, ...roomFor(left), starts: mapFellBackToStarts, ...(unreadSitemaps ? { unread: unreadSitemaps } : {}) }, found);
   }
 
+  if (report) {
+    for (const [key, url] of report.open) { reached.add(key); settled.add(key); failures.unshift({ url, error: 'not_finished' }); givenUp++; }
+    stoppedReason = report.stopped;
+    return result();
+  }
+
   // perPage() ends a page at this limit, so Crawlee's own is only a backstop. A Firecrawl render gets its time on top.
   const handlerSecs = (policy.handlerSecs ?? 30) + (req.render === 'browser' ? policy.browser.navigationTimeoutSecs : fc.enabled && req.render !== 'never' ? Math.ceil(policy.firecrawl.timeoutMs / 1000) : 0);
+  const messageOf = error => (error instanceof UrlRefused ? error.reason : String(error?.message || error).split('\n')[0].slice(0, 160));
+  const retryLater = ({ request }, error) => { troubles.set(request.uniqueKey, { url: request.url, error: messageOf(error) }); onPage(request.uniqueKey); };
   // render=browser: the same queue, limits, robots.txt and extraction, fetched by Chromium as the chosen device.
   let userAgent = null; let guardProxy = null; const httpClient = releasableClient();
   const browserCrawler = async () => {
@@ -543,11 +591,12 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
         }
         await emit($, finalUrl, 'browser', source);
       }, handlerSecs),
+      errorHandler: retryLater,
       failedRequestHandler: perPage(async ({ request }, error) => {
         if (error instanceof UrlRefused) { note('failure', { url: request.url, error: error.reason }); return; }
         // The guard proxy refused a connection while this page loaded (a redirect to a private address, for example).
         const since = request.userData.guardFrom ?? 0;
-        if (guardProxy?.blocked.some(b => b.at >= since) && /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY|ERR_EMPTY_RESPONSE|ERR_INVALID_RESPONSE|ERR_HTTP_RESPONSE_CODE_FAILURE|403/.test(String(error?.message))) {
+        if (guardProxy?.blocked.some(b => b.at >= since && NOT_PUBLIC.has(b.reason)) && /ERR_TUNNEL_CONNECTION_FAILED|ERR_PROXY|ERR_EMPTY_RESPONSE|ERR_INVALID_RESPONSE|ERR_HTTP_RESPONSE_CODE_FAILURE|403/.test(String(error?.message))) {
           note('add', 'browser', 'refused_pages', 1); note('refused', { url: request.url, reason: 'non_public_hop' }); return;
         }
         note('failure', { url: request.url, error: String(error?.message || error).split('\n')[0].slice(0, 160) });
@@ -572,7 +621,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       request.headers['user-agent'] = policy.userAgent;
     }],
     postNavigationHooks: store ? [captureResponse(policy.capture.maxBytes)] : [],
-    requestHandler: perPage(async ({ request, $, response, contentType, raw, enqueueLinks, addRequests }) => {
+    requestHandler: perPage(async ({ request, $, body, response, contentType, raw, enqueueLinks, addRequests }) => {
       const finalUrl = request.loadedUrl || request.url;
       if (finalUrl !== request.url) await checkUrl(finalUrl, policy);
       const depth = depthOf(request);
@@ -586,6 +635,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       }
       // Crawlee throws for 5xx, 401, 403 and 429, but hands over a 404 or 410 like any page. Its HTML is an error page, not
       // a record. Firecrawl can still get the real page where plain HTTP could not.
+      // The fast parser adds no <body> to a page that leaves it out, which HTML allows. Such a page is parsed like a browser does.
+      if (/html/.test(contentType.type) && !$('body').length) $ = load(body);
       const rendered = needsRender($, finalUrl) ? await render(finalUrl) : null;
       if (httpError && !rendered) { note('failure', { url: finalUrl, error: httpError }); return; }
       countPage();
@@ -597,8 +648,9 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       }
       if (req.mode === 'crawl' && depth < req.max_depth) {
         if (via === 'http') {
-          await enqueueLinks({
-            selector: req.link_selector, strategy: 'same-hostname',
+          const urls = hrefsFrom(page$, pageUrl);
+          if (urls.length) await enqueueLinks({
+            urls, strategy: 'same-hostname',
             transformRequestFunction: r => { if (!wanted(r.url)) return false; queued(r.url, depth + 1); return r; },
           });
         } else {
@@ -609,6 +661,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       }
       await emit(page$, pageUrl, via, source, !!httpError);
     }, handlerSecs),
+    errorHandler: retryLater,
     failedRequestHandler: perPage(async ({ request }, error) => {
       const reason = error instanceof UrlRefused ? error.reason : String(error?.message || error).slice(0, 160);
       // Plain HTTP failed (blocked, 403, timeout): try the same URL through Firecrawl before giving up.
@@ -654,7 +707,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   queue.fetchNextRequest = async options => {
     await holdQueued(options);
     const next = startable(); if (!next) return null;
-    const key = next.uniqueKey; held.delete(key); inFlight.set(key, next.url); places.add(key); reached.add(key);
+    const key = next.uniqueKey; held.delete(key); inFlight.set(key, next.url); places.add(key); reached.add(key); onPage(key, next.url);
     return next;
   };
   // Crawlee looks for work when a page finishes. Its queue does not count held pages as work.
@@ -667,7 +720,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   // Crawlee asks a host for its robots.txt before the page's own address check. In a new crawl the start URLs were checked
   // by then; after a restart the settings, DNS or journal may have changed, so every URL is checked before it is queued.
   if (resumed) {
-    const verdicts = new Map(); const allowed = []; const settled = new Set();
+    const verdicts = new Map(); const allowed = []; const refusedNow = new Set();
     const refusal = async u => {
       const { protocol, username, password, host } = new URL(u); const origin = JSON.stringify([protocol, username, password, host]);
       if (!verdicts.has(origin)) {
@@ -681,8 +734,8 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     };
     for (const [u] of todo) {
       const error = await refusal(u); if (!error) { allowed.push([u]); continue; }
-      if (settled.has(keyOf(u))) continue;
-      settled.add(keyOf(u)); reached.add(keyOf(u));
+      if (refusedNow.has(keyOf(u))) continue;
+      refusedNow.add(keyOf(u)); settled.add(keyOf(u)); reached.add(keyOf(u));
       const own = newPage(); current.run({ page: own }, () => note('failure', { url: u, error }));
       await save({ key: keyOf(u), links: [] }, own);
     }
@@ -716,6 +769,7 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       for (const [type, group, name, n] of page?.fx ?? []) if (type === 'add' && ['pages', 'rendered', 'fallback_after_http_failure'].includes(name) && !(group === 'firecrawl' && name === 'rendered')) counters[group][name] -= n;
       unfinished.push({ url, error: 'not_finished' });
     }
+    for (const key of inFlight.keys()) settled.add(key);
     failures.unshift(...unfinished); givenUp = unfinished.length;   // first, because the report shows 50 at most
     ended = true; endPages(); over.abort(); httpClient.release();
     if (guardProxy) { bStats.blocked_connections = guardProxy.blocked.length; crawler.browserPool.destroy().catch(() => {}); }
@@ -740,6 +794,16 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
     clearTimeout(endTimer);
   }
 
+  return result();
+
+  // Hoisted: also used above for a crawl that was stopped from outside.
+  function result() {
+  // Every page the crawl knows of is accounted for: read, failed, refused, or listed as not tried.
+  for (const key of reached) if (!settled.has(key)) { const t = troubles.get(key); failures.push({ url: t?.url ?? key, error: t?.error ?? 'not_finished' }); }
+  const notTried = [];
+  for (const key of new Set([...seeds.map(keyOf), ...depths.keys(), ...cut])) if (!reached.has(key) && !settled.has(key)) notTried.push({ url: spare.get(key) ?? key, reason: cut.has(key) || stoppedReason === 'max_pages' ? 'page_limit' : stoppedReason ?? 'not_reached' });
+  const missed = notTried.filter(p => p.reason !== 'page_limit').length;
+  notTried.sort((a, b) => (a.reason === 'page_limit') - (b.reason === 'page_limit'));   // the list below is cut at 50
   const capNote = [];
   if (cap.problem) capNote.push(`Page capture was requested but could not be written (${cap.problem}); records were returned without capture fields${cap.stored ? ' for the pages after the failure' : ''}.`);
   const names = { too_large: `exceeded CRAWL_CAPTURE_MAX_BYTES (${policy.capture.maxBytes} bytes)`, total_cap: `would exceed CRAWL_CAPTURE_MAX_TOTAL_BYTES (${policy.capture.maxTotalBytes} bytes)`, not_finished: 'were still being written when the answer was due' };
@@ -749,13 +813,13 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
   const mapFails = fcStats.failures.filter(f => f.outcome.startsWith('map_'));
   const renderFails = fcStats.failures.filter(f => !f.outcome.startsWith('map_'));
   return {
-    status: records.length ? (failures.length || cap.problem || mapFails.length ? 'partial' : 'ok') : (failures.length || refused.length || mapFails.length ? 'failed' : 'no_records'),
+    status: records.length ? (failures.length || cap.problem || fcStats.failures.length || fcStats.budget_skips || missed ? 'partial' : 'ok') : (failures.length || refused.length || fcStats.failures.length || fcStats.budget_skips || missed ? 'failed' : 'no_records'),
     crawl_id: id, profile: req.profile, mode: req.mode,
     firecrawl: { enabled: fc.enabled, render: req.render, pages_rendered: fcStats.rendered, http_failures_recovered: fcStats.fallback_after_http_failure, map_urls_found: fcStats.map_urls, render_budget_skips: fcStats.budget_skips, failures: fcStats.failures.slice(0, 20) },
-    stats: { pages_fetched: run.pages, skipped: refused.length, links_not_followed: skippedCounts, records: records.length, duplicates: run.duplicates, failures: failures.length, records_missing_required: missing, seconds: Math.round((Date.now() - started) / 100) / 10, stopped: stoppedReason },
+    stats: { pages_fetched: run.pages, skipped: refused.length, links_not_followed: skippedCounts, records: records.length, duplicates: run.duplicates, failures: failures.length, not_tried: notTried.length, records_missing_required: missing, seconds: Math.round((Date.now() - started) / 100) / 10, stopped: stoppedReason },
     ...(req.render === 'browser' ? { browser: { device: req.device, user_agent: userAgent, pages_rendered: bStats.rendered, blocked_requests: bStats.blocked_requests, blocked_connections: bStats.blocked_connections ?? 0, blocked_websockets: bStats.blocked_websockets, pages_refused: bStats.refused_pages } } : {}),
     ...(store ? { capture: { enabled: true, stored: cap.stored, not_stored: Object.values(cap.notStored).reduce((n, u) => n + u.length, 0) } } : {}),
-    records, failures: failures.slice(0, 50), refused: refused.slice(0, 50),
+    records, failures: failures.slice(0, 50), refused: refused.slice(0, 50), not_tried: notTried.slice(0, 50),
     limitations: [
       req.render === 'browser'
         ? `Rendered in Chromium as a ${req.device} device (screen size, user agent and touch emulated; not a physical device). Every request the page made was address-checked; ${bStats.blocked_requests} blocked, WebSockets closed (${bStats.blocked_websockets}), and pages with a non-public hop were refused.`
@@ -767,8 +831,13 @@ export async function runCrawl(reqBody, policy = crawlPolicy(process.env), { fet
       ...(renderFails.length ? [`Firecrawl failed for ${renderFails.length} page(s) (${[...new Set(renderFails.map(f => f.outcome))].join(', ')}); those pages were not rendered, so JavaScript-built data on them is missing.`] : []),
       ...(unreadSitemaps ? [`${unreadSitemaps} sitemap(s) or more were not read, or not to their end (at most ${MAX_SITEMAPS} per start URL and 5 MB each, same site only, not packed, and only if the site answers without an error or redirect); pages listed only there were not discovered.`] : []),
       ...(givenUp ? [`The answer was due, so ${givenUp} page(s) still being read were given up; they are listed under failures as not_finished.`] : []),
+      ...(fcStats.budget_skips ? [`${fcStats.budget_skips} page(s) were not rendered because the limit of ${policy.firecrawl.maxRendersPerCrawl} renders per crawl was reached; JavaScript-built data on them is missing.`] : []),
+      ...(missed ? [`${missed} page(s) were not tried before the crawl ended (${stoppedReason ?? 'not_reached'}); they are listed under not_tried.`] : []),
+      ...(STOPS[stoppedReason] ? [STOPS[stoppedReason]] : []),
+      ...(Math.max(failures.length, refused.length, notTried.length) > 50 ? ['failures, refused and not_tried show 50 entries each at most; stats has the totals.'] : []),
       ...capNote,
       policy.respectRobots ? 'robots.txt is respected; disallowed pages are listed under refused (skipped_robotsTxt).' : 'robots.txt checking is OFF.',
     ],
   };
+  }
 }

@@ -7,6 +7,7 @@
 // Off unless FIRECRAWL_URL is set. The API key is read from FIRECRAWL_API_KEY_FILE (or FIRECRAWL_API_KEY) and is
 // never returned, logged or included in errors.
 import { readFileSync } from 'node:fs';
+import { removeAll } from './extract.mjs';
 
 export function firecrawlPolicy(env = {}) {
   let url = (env.FIRECRAWL_URL || '').trim();
@@ -25,6 +26,14 @@ export function firecrawlPolicy(env = {}) {
     maxRendersPerCrawl: int(env.FIRECRAWL_MAX_RENDERS, 25, 0, 300),
     maxHtmlBytes: int(env.FIRECRAWL_MAX_HTML_BYTES, 5_000_000, 100_000, 20_000_000),
   });
+}
+
+// A response's text, read up to about `max` bytes: what a site sends must not fill the memory.
+export async function textUpTo(res, max) {
+  if (!res.body?.getReader) return res.text();
+  const reader = res.body.getReader(); const chunks = []; let size = 0;
+  for (let r; !(r = await reader.read()).done;) { chunks.push(r.value); size += r.value.length; if (size > max) { reader.cancel().catch(() => {}); break; } }
+  return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
 export class Firecrawl {
@@ -47,7 +56,7 @@ export class Firecrawl {
     if (res.status === 401 || res.status === 403) return { ok: false, outcome: 'unauthorized' };
     if (res.status === 429) return { ok: false, outcome: 'rate_limited' };
     if (!res.ok) return { ok: false, outcome: 'http_' + res.status };
-    const text = await res.text();
+    const text = await textUpTo(res, this.policy.maxHtmlBytes * 5);
     if (text.length > this.policy.maxHtmlBytes * 1.5) return { ok: false, outcome: 'too_large' };
     try { return { ok: true, body: JSON.parse(text) }; } catch { return { ok: false, outcome: 'invalid_json' }; }
   }
@@ -102,7 +111,8 @@ export class Firecrawl {
 // a "please enable JavaScript" notice, or an empty single-page-app root element.
 export function looksClientRendered($) {
   const body = $('body');
-  const text = body.clone().find('script,style,noscript,template').remove().end().text().replace(/\s+/g, ' ').trim();
+  const copy = body.clone(); removeAll(copy.find('script,style,noscript,template'));
+  const text = copy.text().replace(/\s+/g, ' ').trim();
   if ($('script[type="application/ld+json"]').length && text.length >= 20) return false;
   // Data blocks (JSON-LD, JSON) are content, not code: a server-rendered page with JSON-LD is not client-rendered.
   const scripts = $('script').filter((_, el) => !/json/i.test($(el).attr('type') || '')).length;

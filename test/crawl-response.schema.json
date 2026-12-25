@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "POST /v1/crawl response",
   "type": "object",
-  "required": ["status", "crawl_id", "profile", "mode", "firecrawl", "stats", "records", "failures", "refused", "limitations"],
+  "required": ["status", "crawl_id", "profile", "mode", "firecrawl", "stats", "records", "failures", "refused", "not_tried", "limitations"],
   "properties": {
     "status": { "enum": ["ok", "partial", "failed", "no_records"] },
     "crawl_id": { "type": "string", "minLength": 1 },
@@ -30,7 +30,7 @@
     },
     "stats": {
       "type": "object",
-      "required": ["pages_fetched", "skipped", "links_not_followed", "records", "duplicates", "failures", "records_missing_required", "seconds", "stopped"],
+      "required": ["pages_fetched", "skipped", "links_not_followed", "records", "duplicates", "failures", "not_tried", "records_missing_required", "seconds", "stopped"],
       "properties": {
         "pages_fetched": { "type": "integer", "minimum": 0 },
         "skipped": { "type": "integer", "minimum": 0 },
@@ -38,9 +38,10 @@
         "records": { "type": "integer", "minimum": 0 },
         "duplicates": { "type": "integer", "minimum": 0 },
         "failures": { "type": "integer", "minimum": 0 },
+        "not_tried": { "type": "integer", "minimum": 0 },
         "records_missing_required": { "type": "integer", "minimum": 0 },
         "seconds": { "type": "number", "minimum": 0 },
-        "stopped": { "enum": [null, "max_pages", "time_budget"] }
+        "stopped": { "enum": [null, "max_pages", "time_budget", "stalled", "memory", "crashed", "report_full", "server_stopping"] }
       }
     },
     "records": {
@@ -88,6 +89,15 @@
       }
     },
     "refused": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "required": ["url", "reason"],
+        "properties": { "url": { "type": "string" }, "reason": { "type": "string" } }
+      }
+    },
+    "not_tried": {
       "type": "array",
       "maxItems": 50,
       "items": {

@@ -55,6 +55,9 @@ export const CHROMIUM_ARGS = Object.freeze([
   '--no-first-run',
 ]);
 
+// A hop to one of these refuses the whole page. The other reason, a name that does not exist (`dns_failed`), says nothing about
+// the page: a tracking pixel often leads to a host that is gone.
+export const NOT_PUBLIC = new Set(['private_address', 'private_host', 'port_not_allowed', 'credentials_in_url', 'scheme_not_allowed', 'invalid_url']);
 const isHttp = u => /^https?:/i.test(u);
 const hostOf = u => { try { return new URL(u).hostname.replace(/^\[|\]$/g, '').toLowerCase(); } catch { return null; } };
 
@@ -99,7 +102,7 @@ export class PageGuard {
     if (page?.url) hops.push(page.url());
     for (const url of new Set(hops)) {
       const reason = await this.reasonFor(url);
-      if (reason) return { ok: false, url, reason: 'non_public_hop' };
+      if (NOT_PUBLIC.has(reason)) return { ok: false, url, reason: 'non_public_hop' };
     }
     return { ok: true };
   }

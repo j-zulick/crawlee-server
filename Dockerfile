@@ -14,13 +14,14 @@ COPY test ./test
 # examples/ is needed by test/example-client.test.mjs; it stays in this stage and is not shipped.
 COPY examples ./examples
 # The full test suite runs inside the build (offline fixtures only): an image that fails it is never produced.
+# One file at a time: several files at once starve each other on a small build machine, and tests of time limits then fail.
 # The browser crawl tests skip here (no Chromium in this stage); the browser target runs them.
 # A build for another processor runs under QEMU, which crashes in Node's compiler ("Illegal instruction"), so there the
 # tests are left out. The release workflow first runs them on a real arm64 machine, with TESTS=all.
 ARG BUILDPLATFORM
 ARG TARGETPLATFORM
 ARG TESTS=native
-RUN if [ "$TESTS" = "all" ] || [ "$BUILDPLATFORM" = "$TARGETPLATFORM" ]; then node --test test/*.test.mjs; fi
+RUN if [ "$TESTS" = "all" ] || [ "$BUILDPLATFORM" = "$TARGETPLATFORM" ]; then node --test --test-concurrency=1 test/*.test.mjs; fi
 
 # ---- browser image: the same app plus Playwright's Chromium headless shell ----
 FROM node:26-bookworm-slim AS browser
@@ -40,7 +41,7 @@ COPY src ./src
 # (CRAWL_BROWSER_REQUIRED=1). `&&` before the cleanup: with `;` a failing test would not fail the build.
 COPY test /tmp/test
 RUN if [ "$TESTS" = "all" ] || [ "$BUILDPLATFORM" = "$TARGETPLATFORM" ]; then \
-      cd /app && cp -r /tmp/test ./test && CRAWL_BROWSER_REQUIRED=1 node --test test/browser.test.mjs; \
+      cd /app && cp -r /tmp/test ./test && CRAWL_BROWSER_REQUIRED=1 node --test --test-concurrency=1 test/browser.test.mjs test/own-process.test.mjs; \
     fi && rm -rf /app/test /tmp/test
 RUN mkdir -p /var/lib/crawlee-captures /var/lib/crawlee-jobs && chown node:node /var/lib/crawlee-captures /var/lib/crawlee-jobs
 # HOME=/tmp: Chromium writes its profile and crash files under HOME and /tmp; the root filesystem stays read-only.

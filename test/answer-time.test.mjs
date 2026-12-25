@@ -62,8 +62,9 @@ const haveBrowser = await chromium.launch({ headless: true, ...(exe ? { executab
 const root = process.env.CRAWL_BASELINE; const skip = !(root && existsSync(join(root, 'src/crawl.mjs'))) && 'set CRAWL_BASELINE';
 const old = skip ? null : (await import(pathToFileURL(join(root, 'src/crawl.mjs')).href)).runCrawl;
 const oldStoreFor = skip ? null : (await import(pathToFileURL(join(root, 'src/capture.mjs')).href)).storeFor;
+// `not_tried` is new in 2.7.0 and left out here; own-process.test.mjs covers it.
 const comparable = r => {
-  const { crawl_id, stats: { seconds, ...stats }, records, refused, failures, firecrawl, ...rest } = r;
+  const { crawl_id, not_tried, stats: { seconds, not_tried: _n, ...stats }, records, refused, failures, firecrawl, ...rest } = r;
   const rec = ({ listing_url, duplicate_urls, capture_id, sha256, fetched_at, extracted_at, ...x }) => ({ ...x, captured: !!capture_id, urls: [listing_url, ...(duplicate_urls || [])].sort() });
   const sorted = a => a.map(x => JSON.stringify(x)).sort();
   return { ...rest, firecrawl: { ...firecrawl, failures: sorted(firecrawl.failures) }, stats, records: sorted(records.map(rec)), refused: sorted(refused), failures: sorted(failures) };
@@ -206,7 +207,9 @@ describe('same as the version before', { concurrency: true, skip }, () => {
   ];
   for (const [name, { start = ['/'], ...body }, { fc, cap }] of cases) test(`B1 ${name}`, async t => {
     // /flaky fails every other visit, so each crawl sees it fail once.
-    const s = await site(t, mixed); const policy = crawlPolicy(env({ ...(fc ? { FIRECRAWL_URL: s.base } : {}), ...(cap ? { CRAWL_CAPTURE_DIR: tempDir(t) } : {}) }));
+    // With <body>: before 2.7.0 a page without it had no text, see own-process.test.mjs.
+    const withBody = Object.fromEntries(Object.entries(mixed).map(([k, v]) => [k, (...a) => { const b = typeof v === 'function' ? v(...a) : v; return k === '/robots.txt' || !/<(title|p|div|a)\b/.test(b) ? b : '<body>' + b; }]));
+    const s = await site(t, withBody); const policy = crawlPolicy(env({ ...(fc ? { FIRECRAWL_URL: s.base } : {}), ...(cap ? { CRAWL_CAPTURE_DIR: tempDir(t) } : {}) }));
     const req = { concurrency: 2, ...body, start_urls: start.map(p => s.base + p) }; const opts = { firecrawlFetcher: fcFetch };
     const want = comparable(await old(req, policy, opts)); assert.ok(want.stats.pages_fetched > 0);
     assert.deepEqual(comparable(await runCrawl(req, policy, { ...opts, answerBy: Date.now() + 165_000 })), want, 'with a due time');
