@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A page of plain HTTP mode that fails because its name is not looked up in time says so (`the name lookup took too long`). Its
+  connection now waits 15 seconds for the lookup, not 10, within the page's own limit of 20 seconds. A crawl that ends during a
+  lookup opens no connection any more.
+
 ## 2.7.2 — Dec 2026
 
 - Plain HTTP requests (pages, robots.txt, sitemaps, redirects) connect to the very address that was checked. The name was looked

@@ -101,6 +101,57 @@ test('a site that refuses, has no name or never answers fails as before, and is 
   await assert.rejects(client.sendRequest(new Request('http://silent.test/'), { timeoutMillis: 200 }), { name: 'TimeoutError' });
 });
 
+test('a name lookup that takes too long is named as the reason, and a slow one that answers is waited for', { timeout: 60_000 }, async t => {
+  const { policy, connected } = await setUp(t, { answers: { 'slow.test': [PUBLIC], 'later.test': [PUBLIC] } }); const own = policy.resolver;
+  policy.resolver = (host, ...more) => host === 'stuck.test' ? new Promise(() => {}) : new Promise(r => setTimeout(r, host === 'slow.test' ? 10_500 : 600)).then(() => own(host, ...more));
+  const client = releasableClient(new LimitedClient(30_000), new AddressGuard(policy)); t.after(() => client.release());
+  const [slow] = await Promise.all([
+    client.sendRequest(new Request('http://slow.test/')),
+    assert.rejects(releasableClient(new LimitedClient(30_000), new AddressGuard({ ...policy, lookupMs: 300 })).sendRequest(new Request('http://stuck.test/')), { name: 'ConnectError', message: 'Failed to connect to the server: the name lookup took too long' }),
+  ]);
+  assert.equal(slow.status, 200);
+  // The crawl ends while a name is looked up: nothing is connected to any more.
+  const last = assert.rejects(client.sendRequest(new Request('http://later.test/'))); await new Promise(r => setTimeout(r, 200)); client.release(); await last;
+  await new Promise(r => setTimeout(r, 800)); assert.ok(!connected.some(c => c.host === 'later.test'));
+});
+
+// A page has 20 seconds in all, for the check of its address, the lookup for its connection, and its answer.
+for (const [what, checkMs, connectionMs, error] of [
+  ['only that of the connection', 0, Infinity, 'Failed to connect to the server: the name lookup took too long'],
+  ['the check before it', Infinity, 0, 'Navigation timed out after 20 seconds: the name lookup took too long'],
+  ['both, together too slow', 12_000, 12_000, 'Navigation timed out after 20 seconds: the name lookup took too long'],
+]) test(`a page that fails because its name is not looked up in time says so: ${what}`, { timeout: 90_000 }, async t => {
+  // Every connection is a new one, so the page needs a lookup of its own. Lookups are slow once robots.txt was asked for.
+  let robots = false; const { policy } = await setUp(t, { answers: { 'slow.test': [PUBLIC] }, page: r => { robots ||= r.url === '/robots.txt'; return { status: r.url === '/robots.txt' ? 404 : 200, headers: { connection: 'close' }, body: '<title>Page</title><p>Words</p>' }; } }); const own = policy.resolver;
+  policy.resolver = async (...args) => { const ms = robots ? (new Error().stack.includes('address-guard.mjs') ? connectionMs : checkMs) : 0; if (ms === Infinity) await new Promise(() => {}); if (ms) await new Promise(r => setTimeout(r, ms)); return own(...args); };
+  const r = await crawl(policy, { mode: 'page', start_urls: ['http://slow.test/'] });
+  assert.deepEqual([r.records.length, r.failures.map(f => f.error)], [0, [error]]);
+});
+
+test('a redirect on the same site whose name is not looked up in time says so', { timeout: 90_000 }, async t => {
+  let hop = false; const { policy } = await setUp(t, { answers: { 'slow.test': [PUBLIC] }, page: r => { hop = r.url === '/'; return hop ? { status: 302, headers: { location: '/x', connection: 'close' } } : { status: 404, headers: { connection: 'close' } }; } }); const own = policy.resolver;
+  policy.resolver = (...args) => (hop && !/address-guard\.mjs|preNavigationHooks/.test(new Error().stack) ? new Promise(() => {}) : own(...args));
+  const r = await crawl(policy, { mode: 'page', start_urls: ['http://slow.test/'] });
+  assert.deepEqual(r.failures.map(f => f.error), ['Navigation timed out after 20 seconds: the name lookup took too long']);
+});
+
+test('a lookup left over from the first try is not the reason of the second', { timeout: 90_000 }, async t => {
+  const { policy } = await setUp(t, { answers: { 'slow.test': [PUBLIC] } }); const own = policy.resolver; let stuck = 0;
+  const quiet = net.createServer(s => s.on('error', () => {})).listen(0, '127.0.0.1'); await once(quiet, 'listening'); t.after(() => quiet.close());
+  policy.respectRobots = false; policy.connect = () => net.connect(quiet.address().port, '127.0.0.1');
+  policy.resolver = (...args) => (new Error().stack.includes('preNavigationHooks') && !stuck++ ? new Promise(() => {}) : own(...args));
+  const r = await crawl(policy, { mode: 'page', start_urls: ['http://slow.test/'] });
+  assert.ok(stuck > 1); assert.deepEqual(r.failures.map(f => f.error), ['Navigation timed out after 20 seconds.']);
+});
+
+test('a page that is slow itself is not said to be slow to look up', { timeout: 90_000 }, async t => {
+  const { policy } = await setUp(t, { answers: { 'slow.test': [PUBLIC] } });
+  const quiet = net.createServer(s => s.on('error', () => {})).listen(0, '127.0.0.1'); await once(quiet, 'listening'); t.after(() => quiet.close());
+  policy.respectRobots = false; policy.connect = () => net.connect(quiet.address().port, '127.0.0.1');
+  const r = await crawl(policy, { mode: 'page', start_urls: ['http://slow.test/'] });
+  assert.deepEqual(r.failures.map(f => f.error), ['Navigation timed out after 20 seconds.']);
+});
+
 test('a proxy set with CRAWL_PROXY_URL is used instead of the guard', async t => {
   let asked = 0; const proxy = http.createServer((req, res) => { asked++; res.end('from the proxy'); }).listen(0, '127.0.0.1'); await once(proxy, 'listening'); t.after(() => { proxy.closeAllConnections(); proxy.close(); });
   const guard = new AddressGuard(crawlPolicy({})); guard.start = () => { throw new Error('guard used'); };
