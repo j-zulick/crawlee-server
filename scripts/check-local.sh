@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.." || exit 1
 record="$(cd "$(git rev-parse --git-common-dir)" && pwd)/checked-trees"
 tree=$(git rev-parse 'HEAD^{tree}') || exit 1
 tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT
-failed=0; skipped=()
+failed=0
 
 if [ -n "$(git status --porcelain)" ]; then
   git status --short | head -20
@@ -32,7 +32,7 @@ run() {   # run NAME COMMAND...: the output is shown only when the command fails
   if "$@" > "$tmp/log" 2>&1; then echo "ok       $name"
   else tail -40 "$tmp/log"; echo "FAILED   $name"; failed=1; fi
 }
-not_run() { skipped+=("$1"); }
+not_run() { echo "NOT RUN  $1" >> "$tmp/not-run"; }
 secrets() {
   if ! gitleaks git --help > /dev/null 2>&1; then not_run "gitleaks (not installed, or too old)"
   elif ! git rev-parse -q --verify origin/main > /dev/null; then not_run "gitleaks (no origin/main to compare with)"
@@ -47,7 +47,7 @@ if [ "$(uname)" = Darwin ]; then   # never start a browser on a Mac: the tests w
 fi
 workflows() { with_yaml -c "import glob, yaml; [yaml.safe_load(open(f))['jobs'] for f in glob.glob('.github/workflows/*.yml')]"; }
 
-run "push guard" bash scripts/test-pre-push.sh
+not_run "the push guard's own test (it pushes between throwaway folders, and this script pushes nothing)"
 run "every workflow file can be read" workflows
 run "install" npm ci --ignore-scripts
 run "syntax" bash -c 'for f in src/*.mjs; do node --check "$f" || exit 1; done'
@@ -58,7 +58,7 @@ secrets
 not_run "coverage limits, Node versions other than $(node -v)"
 not_run "image builds, their memory test and arm64 (need Docker)"
 
-for name in ${skipped[@]+"${skipped[@]}"}; do echo "NOT RUN  $name"; done
+cat "$tmp/not-run"
 if [ "$(git rev-parse 'HEAD^{tree}')" != "$tree" ] || [ -n "$(git status --porcelain)" ]; then
   git status --short | head -20; echo "FAILED   files changed while the checks ran"; failed=1
 fi
