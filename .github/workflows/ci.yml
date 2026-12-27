@@ -90,6 +90,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
+      - name: The push guard refuses files that were not checked
+        run: bash scripts/test-pre-push.sh
       - name: Every workflow file can be read (GitHub skips a broken one without a red check)
         run: python3 -c "import glob, yaml; [yaml.safe_load(open(f))['jobs'] for f in glob.glob('.github/workflows/*.yml')]"
       - uses: gitleaks/gitleaks-action@v3

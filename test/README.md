@@ -11,6 +11,7 @@ npm test                                  # all tests
 node --test test/service.test.mjs         # one file
 node --test --test-name-pattern=ssrf test/*.test.mjs   # tests whose name matches
 npm run check                             # syntax check of src/*.mjs, then the tests
+scripts/check-local.sh                    # before every push: the CI checks without Docker or a browser
 ```
 
 ## Files
