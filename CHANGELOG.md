@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.7.3 — Dec 2026
 
 - A page of plain HTTP mode that fails because its name is not looked up in time says so (`the name lookup took too long`). Its
   connection now waits 15 seconds for the lookup, not 10, within the page's own limit of 20 seconds. A crawl that ends during a
