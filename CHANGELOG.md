@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Playwright 1.66.1 (was 1.66.0), with Chromium 161 in the browser image (was 160). Crawlee stays at 4.0.1: 4.0.2 keeps every finished crawler in memory.
+
 ## 2.7.3 — Dec 2026
 
 - A page of plain HTTP mode that fails because its name is not looked up in time says so (`the name lookup took too long`). Its
