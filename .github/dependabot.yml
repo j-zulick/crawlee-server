@@ -5,6 +5,10 @@ updates:
     schedule: { interval: weekly }
     groups:
       crawlee: { patterns: ["@crawlee/*"] }
+    # Crawlee 4.0.2 keeps every finished crawler in memory: a list in it (liveOwners in core/storages/ordered-names.js) holds
+    # callbacks that hold the crawler. Test: "a finished crawl does not stay in memory". It decides about later versions.
+    ignore:
+      - { dependency-name: "@crawlee/*", versions: ["4.0.2"] }
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
