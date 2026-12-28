@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.7.4 — Dec 2026
 
+- The images no longer hold npm. The server never ran it, and packages inside it (`tar`, `promzard`) have security advisories.
 - Playwright 1.66.1 (was 1.66.0), with Chromium 161 in the browser image (was 160). Crawlee stays at 4.0.1: 4.0.2 keeps every finished crawler in memory.
 
 ## 2.7.3 — Dec 2026

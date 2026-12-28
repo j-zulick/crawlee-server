@@ -26,6 +26,11 @@ jobs:
       - run: docker compose -f deploy/komodo/compose.yaml config --quiet
       - run: docker compose -f deploy/komodo/compose.browser.yaml config --quiet
       - run: bash deploy/komodo/verify-image.sh
+      # Not on a push or pull request: the version is pinned there before its images exist.
+      - name: No package manager in the published image
+        if: github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch'
+        run: |
+          node test/image-tools.mjs "$(sed -nE 's/^ *image: ([^ ]+).*/\1/p' deploy/komodo/compose.yaml)"
 
   # The -browser image (2.3.1+): Chromium sized as in compose.browser.yaml, one page rendered as a mobile device.
   browser-capture:
@@ -40,3 +45,7 @@ jobs:
         if: github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch'
         run: |
           node test/image-limits.mjs "$(sed -nE 's/^ *image: ([^ ]+).*/\1/p' deploy/komodo/compose.browser.yaml)"
+      - name: No package manager in the published image
+        if: github.event_name == 'workflow_run' || github.event_name == 'workflow_dispatch'
+        run: |
+          node test/image-tools.mjs "$(sed -nE 's/^ *image: ([^ ]+).*/\1/p' deploy/komodo/compose.browser.yaml)"
