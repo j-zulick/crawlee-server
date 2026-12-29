@@ -65,13 +65,15 @@ jobs:
       - uses: docker/setup-buildx-action@v4
       - name: Build (runs the test suite inside the image build)
         uses: docker/build-push-action@v7
-        with: { context: ., push: false, tags: "crawlee-server:ci", cache-from: type=gha, cache-to: "type=gha,mode=max" }
+        with: { context: ., push: false, load: true, tags: "crawlee-server:ci", cache-from: type=gha, cache-to: "type=gha,mode=max" }
       - name: Build the browser image (runs the browser tests against its Chromium)
         uses: docker/build-push-action@v7
         with: { context: ., target: browser, push: false, load: true, tags: "crawlee-server:ci-browser", cache-from: "type=gha,scope=browser", cache-to: "type=gha,mode=max,scope=browser" }
       - name: The browser image with its 2 GB of memory (a page of 1 GB, a stop during a crawl)
         timeout-minutes: 10
         run: node test/image-limits.mjs crawlee-server:ci-browser
+      - name: No package manager in either image
+        run: node test/image-tools.mjs crawlee-server:ci && node test/image-tools.mjs crawlee-server:ci-browser
 
   # The same images on arm64, so a problem there shows up before a release.
   docker-arm64:

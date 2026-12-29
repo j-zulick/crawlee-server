@@ -3,6 +3,7 @@
 # Two images from one file:
 #   default target  -> ghcr.io/j-zulick/crawlee-server:<version>          light: plain HTTP + Firecrawl, no browser
 #   --target browser -> ghcr.io/j-zulick/crawlee-server:<version>-browser  adds Chromium for render=browser (2.3.0)
+# Both leave out npm, which the Node base image brings: the server never runs it, and its packages have advisories of their own.
 FROM node:26-bookworm-slim AS build
 # Crawlee's autoscaler reads memory via `ps`; slim images lack it.
 RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/*
@@ -35,7 +36,8 @@ COPY --from=build /app/node_modules ./node_modules
 COPY package.json package-lock.json NOTICES.md LICENSE ./
 RUN apt-get update && apt-get install -y --no-install-recommends procps \
  && npx --no-install playwright install --with-deps --only-shell chromium \
- && rm -rf /var/lib/apt/lists/* /root/.cache /tmp/*
+ && rm -rf /var/lib/apt/lists/* /root/.cache /tmp/* \
+      /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx
 COPY src ./src
 # Browser crawl tests against the installed Chromium, on the same condition as the suite above. They must run, not skip
 # (CRAWL_BROWSER_REQUIRED=1). `&&` before the cleanup: with `;` a failing test would not fail the build.
@@ -54,7 +56,8 @@ CMD ["node", "src/server.mjs"]
 
 # ---- light image (default target, last so `docker build .` keeps producing it) ----
 FROM node:26-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends procps \
+ && rm -rf /var/lib/apt/lists/* /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx
 ENV NODE_ENV=production CRAWL_BIND=0.0.0.0 CRAWL_PORT=8794 CRAWLEE_PERSIST_STORAGE=false CRAWLEE_STORAGE_DIR=/tmp/crawlee
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
