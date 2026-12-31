@@ -3,6 +3,17 @@
 crawlee-server runs on any Docker host. These steps use [Komodo](https://komo.do) stacks; plain
 `docker compose` works the same way. Firecrawl is a separate, optional service: set `FIRECRAWL_URL` to use it.
 
+## When to release
+
+One release for a collected set of changes, not one per find. A new version comes only when
+
+- crawls really fail on the released version, or
+- a serious security hole in it can be reached from outside.
+
+Everything else (package updates, small faults, texts, tests) is merged without a version change, or noted, and goes out with the next
+release that has one of these two reasons. Changing `version` in `package.json` on `main` counts as a release: automation may
+tag and publish it. A dependency update alone never changes it.
+
 ## Release → deploy
 
 1. Tag a release (`git tag v2.7.5 && git push origin v2.7.5`, or a GitHub release). The `release` workflow publishes

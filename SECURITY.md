@@ -78,12 +78,13 @@ before it is fetched, so a changed request cannot reach a private address. Keep 
 
 - **`domutils`** had 2 high and 4 moderate advisories up to 4.0.2. `cheerio` 1.2.0 (latest) wants 3.x, and 4.x alone breaks it
   (`adapter.isTag is not a function`). `vendor/domutils` is `domutils` 4.1.2 plus the six functions that `css-select` 5 misses.
-  Remove that folder and both `domutils` lines once a `cheerio` release uses a fixed `domutils` itself.
+  Once a `cheerio` release uses a fixed `domutils` itself, remove all of it together: that folder, both `domutils` lines in
+  `package.json`, the three `COPY vendor` lines in the `Dockerfile`, `test/domutils.test.mjs` and the line in `NOTICES.md`.
 - **`css-what`** had 3 moderate advisories up to 6.2.2. An override installs 8.1.0, which is outside the range that
   `cheerio-select` 2.1.0 declares (`^6.1.0`). Remove the override once `cheerio-select` allows a fixed version.
 - **`minimatch`** had 1 moderate advisory up to 11.0.24. An override installs 11.0.31, inside the range Crawlee declares.
 
-A related limit stays: in a local crawl, a page of 10,000 nested elements failed with `Maximum call stack size exceeded` and the rest
-of the crawl finished. That overflow comes from `domhandler`'s clone step, not from `domutils`.
+A related limit stays: in a local crawl, a page of 2,000 nested elements already fails with `Maximum call stack size exceeded`; the
+rest of the crawl finishes. That overflow comes from `domhandler`'s clone step, not from `domutils`.
 
 **Recheck** when `cheerio` or `cheerio-select` publishes a new release.

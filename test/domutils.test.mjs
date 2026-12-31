@@ -1,5 +1,5 @@
-// cheerio 1.2.0 runs on vendor/domutils (domutils 4 plus six functions). These tests fail when an old domutils comes back,
-// when the package misses a function, or when it is no longer needed.
+// cheerio 1.2.0 runs on vendor/domutils (domutils 4 plus six functions). These tests fail when a domutils with
+// known advisories (up to 4.0.2) comes back or when the package misses a function. When to remove it: SECURITY.md.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -12,7 +12,9 @@ const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta
 test('every domutils in the lock file is a fixed one, and cheerio and its selector packages get ours', () => {
   const all = Object.entries(lock).filter(([path, p]) => (p.name ?? path.split('node_modules/').pop()) === 'domutils' && p.version);
   assert.ok(all.length >= 1);
-  for (const [path, p] of all) assert.ok(Number(p.version.split('.')[0]) >= 4, `${path} ${p.version}`);
+  const fixed = v => { const [a, b, c] = v.split('.').map(Number); return a > 4 || a === 4 && (b > 0 || c > 2); };
+  assert.deepEqual(['3.2.2', '4.0.0', '4.0.2', '4.0.3', '4.1.2', '5.0.0'].map(fixed), [false, false, false, true, true, true]);
+  for (const [path, p] of all) assert.ok(fixed(p.version), `${path} ${p.version}`);
   const ours = from.resolve('domutils');
   assert.match(ours, /vendor[\\/]domutils[\\/]index\.js$/);
   for (const user of ['cheerio-select', 'css-select', 'htmlparser2']) {
