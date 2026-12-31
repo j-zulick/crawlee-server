@@ -2,6 +2,7 @@
 
 - **Crawlee** (`@crawlee/cheerio`, `@crawlee/core`, `@crawlee/playwright`): Apache License 2.0, © Apify Technologies s.r.o. https://github.com/apify/crawlee
 - **cheerio**: MIT License. https://github.com/cheeriojs/cheerio
+- **domutils**, **domhandler**: BSD 2-Clause License. https://github.com/fb55/domutils, https://github.com/fb55/domhandler (`vendor/domutils` re-exports both)
 - **zod**: MIT License. https://github.com/colinhacks/zod
 - **proxy-chain** (`proxy-chain`): Apache License 2.0, © Apify Technologies s.r.o. https://github.com/apify/proxy-chain
 - **Playwright** (`playwright`): Apache License 2.0, © Microsoft Corporation. https://github.com/microsoft/playwright

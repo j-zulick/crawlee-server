@@ -72,21 +72,18 @@ mode 0600 and only the client whose token made the job can read it; every other 
 signed: someone who can write to the directory can change a result or a queued request. Every address is still checked
 before it is fetched, so a changed request cannot reach a private address. Keep the volume private.
 
-## Known npm advisories without an in-range fix (checked 24 Dec 2026)
+## npm advisories (checked 30 Dec 2026)
 
-`npm audit` reports 15 high packages. They all trace back to `domutils`, which `cheerio` brings in; the other entries are
-the packages above it.
+`npm audit` finds nothing. Three rules in `package.json` make that so:
 
-| Package | Installed | Advisories | Fixed in | Why it is not in range |
-|---|---|---|---|---|
-| `domutils` | 3.2.2 | 2 high: [GHSA-42h4-gpjh-8xhf](https://github.com/advisories/GHSA-42h4-gpjh-8xhf), [GHSA-67qx-9g9r-35qr](https://github.com/advisories/GHSA-67qx-9g9r-35qr); 4 moderate: [GHSA-qx47-vpjg-465w](https://github.com/advisories/GHSA-qx47-vpjg-465w), [GHSA-f3vc-4w2g-4762](https://github.com/advisories/GHSA-f3vc-4w2g-4762), [GHSA-5pwf-qwq7-cwxj](https://github.com/advisories/GHSA-5pwf-qwq7-cwxj), [GHSA-pvqx-4ghw-x6gp](https://github.com/advisories/GHSA-pvqx-4ghw-x6gp) | after 4.0.2 (4.1.2 tested) | `cheerio` 1.2.0 (latest) allows `^3.2.2`; 3.2.2 is the last 3.x |
-
-- **Forcing `domutils` with an npm override breaks `cheerio`:** with 4.1.2, about 68 of 145 tests fail, because
-  every page fails with `adapter.isTag is not a function`.
-- **Exposure:** it works on crawled pages, so a hostile page can reach it. The time to find links grows with the square of
-  the nesting depth: 0.1 seconds at 20,000 nested elements, 3.3 seconds at 100,000, measured on `cheerio` alone. A related
-  limit: in a local crawl, a page of 10,000 nested elements failed with `Maximum call stack size exceeded` and the rest of
-  the crawl finished. That overflow comes from `domhandler`'s clone step, so updating `domutils` alone would not remove it.
+- **`domutils`** had 2 high and 4 moderate advisories up to 4.0.2. `cheerio` 1.2.0 (latest) wants 3.x, and 4.x alone breaks it
+  (`adapter.isTag is not a function`). `vendor/domutils` is `domutils` 4.1.2 plus the six functions that `css-select` 5 misses.
+  Remove that folder and both `domutils` lines once a `cheerio` release uses a fixed `domutils` itself.
 - **`css-what`** had 3 moderate advisories up to 6.2.2. An override installs 8.1.0, which is outside the range that
   `cheerio-select` 2.1.0 declares (`^6.1.0`). Remove the override once `cheerio-select` allows a fixed version.
-- **Recheck** when `cheerio` or `cheerio-select` publishes a new release.
+- **`minimatch`** had 1 moderate advisory up to 11.0.24. An override installs 11.0.31, inside the range Crawlee declares.
+
+A related limit stays: in a local crawl, a page of 10,000 nested elements failed with `Maximum call stack size exceeded` and the rest
+of the crawl finished. That overflow comes from `domhandler`'s clone step, not from `domutils`.
+
+**Recheck** when `cheerio` or `cheerio-select` publishes a new release.

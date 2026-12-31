@@ -9,6 +9,8 @@ FROM node:26-bookworm-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json package-lock.json ./
+# node_modules/domutils is a link into vendor/, so every stage needs that folder too.
+COPY vendor ./vendor
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY src ./src
 COPY test ./test
@@ -34,6 +36,7 @@ WORKDIR /app
 # Copying from `build` makes this target depend on it, so on a native build the full suite has passed before Chromium is added.
 COPY --from=build /app/node_modules ./node_modules
 COPY package.json package-lock.json NOTICES.md LICENSE ./
+COPY vendor ./vendor
 RUN apt-get update && apt-get install -y --no-install-recommends procps \
  && npx --no-install playwright install --with-deps --only-shell chromium \
  && rm -rf /var/lib/apt/lists/* /root/.cache /tmp/* \
@@ -62,6 +65,7 @@ ENV NODE_ENV=production CRAWL_BIND=0.0.0.0 CRAWL_PORT=8794 CRAWLEE_PERSIST_STORA
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY package.json NOTICES.md LICENSE ./
+COPY vendor ./vendor
 COPY src ./src
 # Capture and job directories: owned by `node` so named volumes mounted here are writable under the read-only root.
 # Jobs stay off until CRAWL_JOBS_DIR is set.
