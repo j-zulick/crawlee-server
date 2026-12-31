@@ -84,7 +84,7 @@ before it is fetched, so a changed request cannot reach a private address. Keep 
   `cheerio-select` 2.1.0 declares (`^6.1.0`). Remove the override once `cheerio-select` allows a fixed version.
 - **`minimatch`** had 1 moderate advisory up to 11.0.24. An override installs 11.0.31, inside the range Crawlee declares.
 
-A related limit stays: in a local crawl, a page of 2,000 nested elements already fails with `Maximum call stack size exceeded`; the
+A related limit stays: in a local crawl, a page of about 1,600 nested elements already fails with `Maximum call stack size exceeded`; the
 rest of the crawl finishes. That overflow comes from `domhandler`'s clone step, not from `domutils`.
 
 **Recheck** when `cheerio` or `cheerio-select` publishes a new release.

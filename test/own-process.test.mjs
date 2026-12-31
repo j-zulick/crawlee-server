@@ -54,7 +54,7 @@ describe('one process per crawl', { concurrency: 3 }, () => {
 
   // domutils 3 gave up on such a page at once. With 4 it is read, which may take longer than the crawl waits for one page.
   test('a page of nested itemscope and itemprop pairs costs at most itself', async t => {
-    const s = await site(t, { '/1': ok, '/2': ok, '/3': ok, '/bad': '<html><body>' + '<div itemscope itemprop=a><i itemprop=b>x</i>'.repeat(1200) }); const a = await api(t);
+    const s = await site(t, { '/1': ok, '/2': ok, '/3': ok, '/bad': '<html><body>' + '<div itemscope><span itemprop=b>'.repeat(1200) }); const a = await api(t);
     const out = await a.crawl({ mode: 'page', start_urls: ['/1', '/bad', '/2', '/3'].map(p => s.base + p) });
     assert.deepEqual([out.code, paths(out.records).filter(p => p !== '/bad'), out.not_tried], [200, ['/1', '/2', '/3'], []]);
     assert.ok(paths(out.records).includes('/bad') || out.failures.length === 1 && out.failures[0].url === s.base + '/bad', JSON.stringify(out.failures));
