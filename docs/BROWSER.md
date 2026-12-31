@@ -58,7 +58,7 @@ Errors: 400 `browser_not_configured` (light image), 400 `device_requires_render_
 The same rule as every other fetch path (no private, loopback, link-local, metadata or CGNAT address), applied to
 everything the browser loads, not only the start page:
 
-1. **At connect time (2.3.1).** Chromium is launched with a guard proxy running inside the server process, and with
+1. **At connect time (2.3.1).** Chromium is launched with a guard proxy running inside the crawl's own process, and with
    Chromium's built-in loopback bypass removed, so every connection it opens goes through the proxy: page requests,
    HTTPS and WebSocket tunnels, and redirect hops. The proxy checks each host and port with the same rules as
    `checkUrl()` before connecting, resolves DNS itself and connects only to the vetted address, so a DNS answer that

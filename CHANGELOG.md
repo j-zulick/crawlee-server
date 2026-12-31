@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.7.5 — Dec 2026
+
+- Security: `domutils` 4.1.2 (was 3.2.2, two high and four moderate advisories) and `minimatch` 11.0.31 (was 11.0.12, one moderate). `npm audit` finds
+  nothing any more. `cheerio` 1.2.0 cannot use `domutils` 4 as it is, so the small package in `vendor/domutils` adds the six functions it misses.
+- Very deep nesting no longer overflows in `domutils` itself. Such pages still fail as before, seen from about 1,600 nested elements on: another
+  step overflows (`domhandler`, see SECURITY.md). Only that page is lost.
+- DEPLOYMENT.md says when there is a new release: only when crawls really fail or a serious hole can be reached from outside.
+
 ## 2.7.4 — Dec 2026
 
 - The images no longer hold npm. The server never ran it, and packages inside it (`tar`, `promzard`) have security advisories.

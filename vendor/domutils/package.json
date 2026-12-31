@@ -1,0 +1,13 @@
+{
+  "name": "domutils",
+  "version": "4.1.2",
+  "description": "domutils 4.1.2 plus the six type checks that css-select 5 still expects from it",
+  "license": "BSD-2-Clause",
+  "private": true,
+  "type": "module",
+  "exports": "./index.js",
+  "dependencies": {
+    "domhandler": "^5.0.3",
+    "domutils-fixed": "npm:domutils@4.1.2"
+  }
+}

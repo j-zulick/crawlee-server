@@ -17,7 +17,8 @@ import { isolated, isolationPolicy } from '../src/isolate.mjs';
 import { runCrawl, crawlPolicy } from '../src/crawl.mjs';
 
 const TOKEN = 'own-process-token-0123456789'; const words = 'word '.repeat(300); const ok = `<html><head><title>ok</title></head><body><p>${words}</p></body></html>`;
-const STALLS = '<html><head><title>t</title></head><body>' + '<div itemscope itemprop=a><i itemprop=b>x</i>'.repeat(1200) + '<div>'.repeat(200_000);
+// Keeps the reader of itemprop fields busy for minutes, without the deep nesting that would end in a stack overflow instead.
+const STALLS = '<html><head><title>t</title></head><body>' + '<div itemscope>'.repeat(1200) + '<i itemprop=b>x</i>'.repeat(20_000);
 const auth = { authorization: 'Bearer ' + TOKEN, 'content-type': 'application/json' };
 const exe = process.env.CRAWL_BROWSER_EXECUTABLE;
 const haveBrowser = await chromium.launch({ headless: true, ...(exe ? { executablePath: exe } : {}) }).then(b => b.close().then(() => true), () => false);
@@ -49,6 +50,14 @@ describe('one process per crawl', { concurrency: 3 }, () => {
     const out = await a.crawl({ mode: 'page', start_urls: ['/1', '/bad', '/2', '/3'].map(p => s.base + p) }); on = false; await poll;
     assert.deepEqual([out.code, out.status, paths(out.records), out.failures], [200, 'partial', ['/1', '/2', '/3'], [{ url: s.base + '/bad', error: 'page_stalled' }]]);
     assert.ok(worst < 1000, `/healthz took ${worst} ms`);
+  });
+
+  // domutils 3 gave up on such a page at once. With 4 it is read, which may take longer than the crawl waits for one page.
+  test('a page of nested itemscope and itemprop pairs costs at most itself', async t => {
+    const s = await site(t, { '/1': ok, '/2': ok, '/3': ok, '/bad': '<html><body>' + '<div itemscope><span itemprop=b>'.repeat(1200) }); const a = await api(t);
+    const out = await a.crawl({ mode: 'page', start_urls: ['/1', '/bad', '/2', '/3'].map(p => s.base + p) });
+    assert.deepEqual([out.code, paths(out.records).filter(p => p !== '/bad'), out.not_tried], [200, ['/1', '/2', '/3'], []]);
+    assert.ok(paths(out.records).includes('/bad') || out.failures.length === 1 && out.failures[0].url === s.base + '/bad', JSON.stringify(out.failures));
   });
 
   test('links behind a page that hangs are still followed', async t => {

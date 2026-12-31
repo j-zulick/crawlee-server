@@ -3,10 +3,21 @@
 crawlee-server runs on any Docker host. These steps use [Komodo](https://komo.do) stacks; plain
 `docker compose` works the same way. Firecrawl is a separate, optional service: set `FIRECRAWL_URL` to use it.
 
+## When to release
+
+One release for a collected set of changes, not one per find. A new version comes only when
+
+- crawls really fail on the released version, or
+- a serious security hole in it can be reached from outside.
+
+Everything else (package updates, small faults, texts, tests) is merged without a version change, or noted, and goes out with the next
+release that has one of these two reasons. Changing `version` in `package.json` on `main` counts as a release: automation may
+tag and publish it. A dependency update alone never changes it.
+
 ## Release → deploy
 
-1. Tag a release (`git tag v2.7.4 && git push origin v2.7.4`, or a GitHub release). The `release` workflow publishes
-   `ghcr.io/j-zulick/crawlee-server:2.7.4` and `:2.7.4-browser` (with Chromium) for amd64 and arm64. Use 2.3.1 or later
+1. Tag a release (`git tag v2.7.5 && git push origin v2.7.5`, or a GitHub release). The `release` workflow publishes
+   `ghcr.io/j-zulick/crawlee-server:2.7.5` and `:2.7.5-browser` (with Chromium) for amd64 and arm64. Use 2.3.1 or later
    for browser mode: the 2.3.0 browser image refuses every page (see CHANGELOG).
 2. On the server, create the secrets once (never printed). The container runs as uid 1000:
    ```bash
@@ -19,7 +30,7 @@ crawlee-server runs on any Docker host. These steps use [Komodo](https://komo.do
 3. Komodo → Stacks → New stack `crawlee-server` → compose from [`compose.yaml`](compose.yaml), image
    `ghcr.io/j-zulick/crawlee-server:<version>`, secrets mounted read-only, and `FIRECRAWL_URL` set if you use
    Firecrawl → **Deploy**. Without Komodo: `docker compose up -d` in the stack folder.
-4. Check: `curl -s http://127.0.0.1:8794/healthz` → `{"ok":true,"version":"2.7.4",…}`
+4. Check: `curl -s http://127.0.0.1:8794/healthz` → `{"ok":true,"version":"2.7.5",…}`
    (`"firecrawl":true` when Firecrawl is configured).
 
 ## Deploying with Komodo
